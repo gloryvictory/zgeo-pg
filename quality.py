@@ -53,6 +53,10 @@ THRESHOLD_DEFAULTS = {
     # Доля мёртвых строк (в процентах), после которой таблица считается
     # раздутой.
     "dead_tuple_ratio": 20,
+    # Разброс частей мультигеометрии: расстояние между самыми дальними
+    # точками объекта.
+    "spread_parts": 100000,
+    "spread_parts_geographic": 100000,
 }
 
 THRESHOLD_KEY = "zgeopg/quality"
@@ -708,6 +712,29 @@ QUALITY_CHECKS: List[QualityCheck] = [
         ),
     ),
     QualityCheck(
+        key="repeated_points",
+        title="Повторяющиеся вершины подряд",
+        summary="У объекта есть соседние вершины с одинаковыми координатами.",
+        description=(
+            "Проверка сравнивает число вершин объекта с числом вершин после "
+            "ST_RemoveRepeatedPoints: если значение уменьшилось, в геометрии "
+            "есть подряд идущие вершины с одинаковыми координатами. Так "
+            "выглядят данные после импорта из CAD и Excel, после ручной "
+            "оцифровки двойным щелчком и после склейки линий: лишние вершины "
+            "ломают топологию (нулевые сегменты, ST_IsSimple возвращает "
+            "false), мешают упрощению и увеличивают размер геометрии."
+        ),
+        fix=(
+            "Удалить повторяющиеся вершины: UPDATE ... SET geom = "
+            "ST_RemoveRepeatedPoints(geom) — только для найденных объектов."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND ST_NPoints({geom}) > ST_NPoints(ST_RemoveRepeatedPoints({geom}))"
+        ),
+    ),
+    QualityCheck(
         key="swapped_axes",
         title="Перепутаны широта и долгота",
         summary="Для SRID 4326 координаты похожи на перевёрнутые оси.",
@@ -840,6 +867,43 @@ QUALITY_CHECKS: List[QualityCheck] = [
             "SELECT count(*) FROM {table}\n"
             "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
             "  AND ST_NumGeometries({geom}) > {max_parts}"
+        ),
+    ),
+    QualityCheck(
+        key="spread_parts",
+        title="Разнесённые мультигеометрии",
+        summary="Части мультигеометрии разнесены дальше порога из настроек.",
+        description=(
+            "Проверка ищет объекты из нескольких частей, у которых самая "
+            "дальняя точка одной части отстоит от самой дальней точки другой "
+            "дальше порога из настроек — по умолчанию 100 000 единиц. Для "
+            "географических данных расстояние считается по географии в "
+            "метрах и берётся между противоположными углами рамки объекта. "
+            "Обычно так выглядит ошибка импорта: части разных объектов "
+            "склеились в один, или к объекту прицепилась точка из другого "
+            "места. «Приблизить к слою» и «Показать все объекты» показывают "
+            "всю карту, фильтры по рамке выбирают лишние строки, а проверки "
+            "на пересечения дают ложные срабатывания."
+        ),
+        fix=(
+            "Разделить объект на части: ST_Dump(geom) с записью частей "
+            "отдельными строками; если часть попала в объект по ошибке — "
+            "удалить её через ST_CollectionExtract или правкой в редакторе."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND ST_NumGeometries({geom}) > 1\n"
+            "  AND ST_MaxDistance({geom}, {geom}) > {spread_parts}"
+        ),
+        sql_geographic=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND ST_NumGeometries({geom}) > 1\n"
+            "  AND ST_Distance(\n"
+            "    ST_SetSRID(ST_MakePoint(ST_XMin({geom}), ST_YMin({geom})), 4326)::geography,\n"
+            "    ST_SetSRID(ST_MakePoint(ST_XMax({geom}), ST_YMax({geom})), 4326)::geography\n"
+            "  ) > {spread_parts_geographic}"
         ),
     ),
     QualityCheck(
@@ -1453,6 +1517,10 @@ def build_sql(
         sliver_area_geographic=float(
             thresholds.get("sliver_area_geographic", 100.0)
         ),
+        spread_parts=int(thresholds.get("spread_parts", 100000)),
+        spread_parts_geographic=int(
+            thresholds.get("spread_parts_geographic", 100000)
+        ),
     )
 
 
@@ -1505,6 +1573,10 @@ def build_filter(
             sliver_area=float(thresholds.get("sliver_area", 1.0)),
             sliver_area_geographic=float(
                 thresholds.get("sliver_area_geographic", 100.0)
+            ),
+            spread_parts=int(thresholds.get("spread_parts", 100000)),
+            spread_parts_geographic=int(
+                thresholds.get("spread_parts_geographic", 100000)
             ),
         )
 

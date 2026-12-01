@@ -3,6 +3,34 @@
 All notable changes to the ZGeo-PG QGIS plugin are documented in this file.
 Entries are written in English, newest first, and match the version in `metadata.txt`.
 
+## [0.52.0] - 2026-11-22
+
+### Added
+
+- Two more spatial checks on the quality tab.
+  "Repeated vertices in a row" finds features whose adjacent vertices share
+  the same coordinates: `ST_NPoints(geom) > ST_NPoints(ST_RemoveRepeatedPoints(geom))`.
+  Zero-length segments break topology (`ST_IsSimple` returns false), get in the
+  way of simplification and inflate the geometry size; such data comes from CAD
+  and Excel imports and from digitising with a double click.
+  "Scattered multi-geometries" finds multi-part features whose parts are further
+  apart than the threshold: `ST_NumGeometries(geom) > 1 AND
+  ST_MaxDistance(geom, geom) > <threshold>`, and for SRID 4326 the distance is
+  measured on the geography in metres between the opposite corners of the
+  bounding box. The result cell works with the right-click menu like the other
+  checks: the layer is loaded and the problem features are selected.
+- Two thresholds in the "Thresholds" dialog, each with a tooltip:
+  "Spread of multi-geometry parts" (100 000 units) and
+  "Spread of multi-geometry parts, m" (100 000 m) for SRID 4326 layers.
+- English translations for both checks, their descriptions, the fix hints and
+  the new thresholds; the thresholds hint lists the new check.
+
+### Changed
+
+- The spatial quality tab now has 39 checks, two of them on by default more
+  than in 0.51.0: "Repeated vertices in a row" and "Scattered multi-geometries"
+  are both cheap single-pass queries and are enabled by default.
+
 ## [0.51.0] - 2026-11-24
 
 ### Added

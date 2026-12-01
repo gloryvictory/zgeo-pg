@@ -655,6 +655,34 @@ EN_TRANSLATIONS = {
     "Число частей мультигеометрии выше порога из настроек.": (
         "The number of parts in the multi-geometry is above the configured threshold."
     ),
+    "Разнесённые мультигеометрии": "Scattered multi-geometries",
+    "Части мультигеометрии разнесены дальше порога из настроек.": (
+        "The parts of the multi-geometry are further apart than the configured threshold."
+    ),
+    "Проверка ищет объекты из нескольких частей, у которых самая дальняя точка одной части отстоит от самой дальней точки другой дальше порога из настроек — по умолчанию 100 000 единиц. Для географических данных расстояние считается по географии в метрах и берётся между противоположными углами рамки объекта. Обычно так выглядит ошибка импорта: части разных объектов склеились в один, или к объекту прицепилась точка из другого места. «Приблизить к слою» и «Показать все объекты» показывают всю карту, фильтры по рамке выбирают лишние строки, а проверки на пересечения дают ложные срабатывания.": (
+        "The check looks for multi-part features whose farthest point of one part is further from the farthest point of another part than the configured threshold — 100 000 units by default. For geographic data the distance is measured on the geography in metres and is taken between the opposite corners of the feature bounding box. Usually this is an import error: parts of different features were glued into one, or a point from another place got attached to the feature. \"Zoom to layer\" and \"Show all features\" show the whole map, bounding box filters select extra rows and intersection checks give false hits."
+    ),
+    "Разделить объект на части: ST_Dump(geom) с записью частей отдельными строками; если часть попала в объект по ошибке — удалить её через ST_CollectionExtract или правкой в редакторе.": (
+        "Split the feature into parts: ST_Dump(geom) writing the parts as separate rows; if a part got into the feature by mistake, remove it with ST_CollectionExtract or by editing in the editor."
+    ),
+    "Разброс частей мультигеометрии": "Spread of multi-geometry parts",
+    "Разброс частей мультигеометрии, м": "Spread of multi-geometry parts, m",
+    "Если части одного мультиобъекта разнесены дальше этого значения, объект считается склеенным по ошибке: «Приблизить к слою» показывает всю карту, а фильтры по рамке цепляют лишние строки. Единицы — единицы системы координат слоя. Проверка «Разнесённые мультигеометрии». По умолчанию 100 000.": (
+        "If the parts of one multi-feature are further apart than this value, the feature counts as glued together by mistake: \"Zoom to layer\" shows the whole map and bounding box filters pick up extra rows. The unit is the unit of the layer CRS. Check \"Scattered multi-geometries\". 100 000 by default."
+    ),
+    "То же для слоёв в SRID 4326: расстояние считается по географии в метрах, поэтому порог задаётся в метрах. Проверка «Разнесённые мультигеометрии». По умолчанию 100 000 м (~100 км).": (
+        "The same for SRID 4326 layers: the distance is measured on the geography in metres, so the threshold is set in metres. Check \"Scattered multi-geometries\". 100 000 m by default (~100 km)."
+    ),
+    "Повторяющиеся вершины подряд": "Repeated vertices in a row",
+    "У объекта есть соседние вершины с одинаковыми координатами.": (
+        "The feature has adjacent vertices with identical coordinates."
+    ),
+    "Проверка сравнивает число вершин объекта с числом вершин после ST_RemoveRepeatedPoints: если значение уменьшилось, в геометрии есть подряд идущие вершины с одинаковыми координатами. Так выглядят данные после импорта из CAD и Excel, после ручной оцифровки двойным щелчком и после склейки линий: лишние вершины ломают топологию (нулевые сегменты, ST_IsSimple возвращает false), мешают упрощению и увеличивают размер геометрии.": (
+        "The check compares the vertex count of the feature with the count after ST_RemoveRepeatedPoints: if the value decreased, the geometry has adjacent vertices with identical coordinates. This is what data looks like after importing from CAD and Excel, after digitising with a double click and after merging lines: the extra vertices break topology (zero-length segments, ST_IsSimple returns false), get in the way of simplification and increase the geometry size."
+    ),
+    "Удалить повторяющиеся вершины: UPDATE ... SET geom = ST_RemoveRepeatedPoints(geom) — только для найденных объектов.": (
+        "Remove the repeated vertices: UPDATE ... SET geom = ST_RemoveRepeatedPoints(geom) — only for the features that were found."
+    ),
     "Очень крупная геометрия": "Very large geometry",
     "Размер геометрии в байтах выше порога из настроек.": (
         "The geometry size in bytes is above the configured threshold."
@@ -879,8 +907,8 @@ EN_TRANSLATIONS = {
         "Move the type into public: ALTER EXTENSION postgis SET SCHEMA public or cast the column to public.geometry."
     ),
     "Доля мёртвых строк, %": "Dead row share, %",
-    "Пороги применяются к проверкам «Слишком много вершин», «Микрообъекты», «Микролинии», «Слишком много частей», «Очень крупная геометрия», «Устаревшая статистика таблицы», «Почти дубли геометрий», «Сливеры (узкие щели)» и «Раздувание таблицы».": (
-        "The thresholds apply to the checks \"Too many vertices\", \"Tiny polygons\", \"Tiny lines\", \"Too many parts\", \"Very large geometry\", \"Stale table statistics\", \"Near-duplicate geometries\", \"Slivers (narrow gaps)\" and \"Table bloat\"."
+    "Пороги применяются к проверкам «Слишком много вершин», «Микрообъекты», «Микролинии», «Слишком много частей», «Разнесённые мультигеометрии», «Очень крупная геометрия», «Устаревшая статистика таблицы», «Почти дубли геометрий», «Сливеры (узкие щели)» и «Раздувание таблицы».": (
+        "The thresholds apply to the checks \"Too many vertices\", \"Tiny polygons\", \"Tiny lines\", \"Too many parts\", \"Scattered multi-geometries\", \"Very large geometry\", \"Stale table statistics\", \"Near-duplicate geometries\", \"Slivers (narrow gaps)\" and \"Table bloat\"."
     ),
 
     "Загрузить в текущий проект и показать на карте": (
