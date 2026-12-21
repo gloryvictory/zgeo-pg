@@ -3,6 +3,94 @@
 All notable changes to the ZGeo-PG QGIS plugin are documented in this file.
 Entries are written in English, newest first, and match the version in `metadata.txt`.
 
+## [0.55.0] - 2026-12-01
+
+### Added
+
+- Attribute check "Values outside the reference list": text values that are not
+  in the allowed list from the settings (`btrim(column) NOT IN (...)`, empty
+  values skipped). The check does not run while the list is empty.
+- Attribute check "Placeholder values": `btrim(column) ~*
+  '^(нет|нет данных|нет сведений|неизвестно|-+|\u2014|\?|n/?a|null|none)$'` —
+  "no data", dashes and question marks written instead of NULL.
+- Attribute check "Values that break the pattern": text values that do not
+  match a regular expression from the settings, one pattern per column
+  (`cadnum|^\d{2}:\d{2}:\d{6,7}:\d+$`) or `*` for all text columns. The check
+  does not run while no patterns are set.
+- Attribute check "Completely empty rows": `NOT (column IS NOT NULL AND
+  btrim(column::text) <> '' OR ...)` over every attribute column, so a row
+  without a single filled field is counted once regardless of the column types.
+- Two text fields in the thresholds dialog, each with a tooltip: "Reference
+  list values (one per line)" and "Field patterns: column | regular expression".
+  They are stored in QSettings next to the numeric thresholds; the comparison
+  of the reference list trims values and is case sensitive, duplicates and
+  blank lines are dropped.
+- English translations for the four checks and both dialog fields.
+
+### Note
+
+- This release also publishes the changes of 0.53.0 and 0.54.0, which were
+  built but not released: the attribute checks "Cyrillic mixed with Latin",
+  "Duplicates ignoring case and spaces", "Unicode spaces" and "Dates in the
+  future", and the fix for the per-column attribute checks that failed with a
+  SQL syntax error. The attribute quality tab now carries 19 checks, 16 of
+  them enabled by default.
+
+### Changed
+
+- The attribute quality tab now has 19 checks, 16 of them enabled by default:
+  the reference list and the field pattern checks stay off until they are
+  configured.
+- `build_attribute_sql()` and `run_attribute_check()` accept the reference list
+  and the field patterns as arguments, and `AttributeTask` reads both once per
+  run instead of once per table.
+
+## [0.54.0] - 2026-12-01
+
+### Added
+
+- Attribute check "Duplicates ignoring case and spaces": groups the values of
+  every text column by `lower(btrim(column)) HAVING count(*) > 1`, so "Москва",
+  " москва " and "МОСКВА" land in one group. Counted as the extra copies, like
+  the exact duplicate check.
+- Attribute check "Unicode spaces": `column ~ E'[\u00A0\u202F\u2007]'` finds a
+  non-breaking space (U+00A0), a narrow non-breaking space (U+202F) and a figure
+  space (U+2007) that come in with Excel, Word and web page copies. Such values
+  look ordinary, but search by a space misses them and CSV parsing breaks.
+- Attribute check "Dates in the future": `column > current_date`. The existing
+  "Dates outside a reasonable range" check allows dates up to a year ahead, so a
+  typo such as 2027 instead of 2026 was missed; this check catches it.
+- English translations for all three checks: title, summary, description and fix.
+
+### Fixed
+
+- Per-column attribute checks ("Abnormal text length", "Outliers in numeric
+  columns") failed with a PostgreSQL syntax error: the query built for them was
+  missing the closing parenthesis and the column alias, so `sum(c)` had nothing
+  to sum. The union of the per-column counts is now wrapped in `AS parts(c)`.
+
+### Changed
+
+- The attribute quality tab now has 15 checks, 14 of them enabled by default.
+
+## [0.53.0] - 2026-12-01
+
+### Added
+
+- New attribute check "Cyrillic mixed with Latin". It finds text values that
+  contain Cyrillic and Latin letters at the same time (`~ '[А-Яа-яЁё]'` and
+  `~ '[A-Za-z]'`), for example "Роccия" with a Latin c. Such values look
+  identical to correct ones, so they are not found by an exact value search,
+  do not match when tables are joined and multiply duplicate entries in
+  reference lists. Usually this comes from copying out of PDF, Word and web
+  pages. The check is a single pass over the text columns and is enabled by
+  default.
+- English translation of the new check: title, summary, description and fix.
+
+### Changed
+
+- The attribute quality tab now has 12 checks, 11 of them enabled by default.
+
 ## [0.52.0] - 2026-11-22
 
 ### Added

@@ -523,6 +523,197 @@ EN_TRANSLATIONS = {
         "Remove the service characters: UPDATE ... SET field = "
         "regexp_replace(field, '[[:cntrl:]]', '', 'g')."
     ),
+    "Дубликаты без учёта регистра и пробелов": "Duplicates ignoring case and spaces",
+    "Значения совпадают после приведения к нижнему регистру и обрезки.": (
+        "The values match after lowercasing and trimming."
+    ),
+    "Для каждого текстового столбца значения сравниваются без учёта "
+    "регистра и пробелов по краям: «Москва», « москва » и «МОСКВА» "
+    "попадают в одну группу. Обычно это следствие ручного ввода и "
+    "склейки данных из разных источников. Такие записи не находятся "
+    "поиском по точному значению, дают двойные категории в справочниках "
+    "и мешают соединению слоёв по названию.": (
+        "Every text column is compared ignoring case and leading or trailing "
+        "spaces: \"Москва\", \" москва \" and \"МОСКВА\" fall into one group. "
+        "This usually comes from manual input and merging data from different "
+        "sources. Such records are not found by an exact value search, give "
+        "double categories in reference lists and get in the way of joining "
+        "layers by name."
+    ),
+    "Привести значения к единому написанию: UPDATE ... SET поле = "
+    "initcap(lower(btrim(поле))) — или перезалить поле из справочника.": (
+        "Bring the values to one spelling: UPDATE ... SET field = "
+        "initcap(lower(btrim(field))) — or reload the field from the reference "
+        "list."
+    ),
+    "Unicode-пробелы": "Unicode spaces",
+    "В тексте неразрывные и другие Unicode-пробелы вместо обычных.": (
+        "The text holds non-breaking and other Unicode spaces instead of plain ones."
+    ),
+    "Проверка ищет неразрывный пробел (U+00A0), узкий неразрывный "
+    "(U+202F) и цифровой (U+2007): они попадают в данные при "
+    "копировании из Excel, Word и веб-страниц. Снаружи такие "
+    "значения выглядят обычными, но на них не срабатывает поиск по "
+    "пробелу, ломается разбор CSV и не строится индекс по выражению.": (
+        "The check looks for a non-breaking space (U+00A0), a narrow "
+        "non-breaking space (U+202F) and a figure space (U+2007): they get into "
+        "data when copying from Excel, Word and web pages. Such values look "
+        "ordinary from outside, but a search by a space does not find them, CSV "
+        "parsing breaks and an expression index is not built."
+    ),
+    "Заменить Unicode-пробелы обычными: UPDATE ... SET поле = "
+    "translate(поле, chr(160) || chr(8239) || chr(8199), '   ') — или "
+    "regexp_replace(поле, E'[\\u00A0\\u202F\\u2007]', ' ', 'g').": (
+        "Replace the Unicode spaces with plain ones: UPDATE ... SET field = "
+        "translate(field, chr(160) || chr(8239) || chr(8199), '   ') — or "
+        "regexp_replace(field, E'[\\u00A0\\u202F\\u2007]', ' ', 'g')."
+    ),
+    "Даты в будущем": "Dates in the future",
+    "Дата позже текущей.": "The date is later than today.",
+    "Проверка ищет значения дат позже текущего дня (поле > "
+    "current_date). Так выглядят опечатки в годе — 2027 вместо 2026 — "
+    "и нулевые даты, записанные будущим числом. Проверка «Даты вне "
+    "разумного диапазона» допускает даты на год вперёд, поэтому "
+    "опечатки в пределах года ловит только эта. Такие записи портят "
+    "хронологию в отчётах, попадают в фильтры «за период» и делают "
+    "неверными сводки по годам.": (
+        "The check looks for date values later than today (field > "
+        "current_date). This is how year typos look — 2027 instead of 2026 — "
+        "and zero dates written with a future number. The \"Dates outside a "
+        "reasonable range\" check allows dates up to a year ahead, so only "
+        "this one catches typos within the year. Such records spoil the "
+        "chronology in reports, get into period filters and make per-year "
+        "summaries wrong."
+    ),
+    "Просмотреть найденные значения и исправить год вручную: "
+    "SELECT * FROM ... WHERE поле > current_date ORDER BY поле.": (
+        "Review the found values and fix the year manually: "
+        "SELECT * FROM ... WHERE field > current_date ORDER BY field."
+    ),
+    "Значения вне справочника НСИ": "Values outside the reference list",
+    "Значение не входит в список допустимых значений.": (
+        "The value is not in the allowed values list."
+    ),
+    "Проверка сравнивает текстовые значения со списком из настроек "
+    "(поле «Значения справочника НСИ» в окне «Пороги»): всё, чего в "
+    "списке нет, считается ошибкой. Так ловятся опечатки и "
+    "неутверждённые написания в справочных полях — названиях районов, "
+    "статусах, категориях, — а также значения, пришедшие из чужого "
+    "источника. Строки с пустыми значениями не считаются: за них "
+    "отвечают проверки пустых значений. Пока список пуст, проверка не "
+    "выполняется.": (
+        "The check compares text values with the list from the settings (the "
+        "\"Reference list values\" field in the Thresholds dialog): anything "
+        "missing from the list counts as an error. This catches typos and "
+        "unapproved spellings in reference fields — district names, statuses, "
+        "categories — as well as values that came from a foreign source. Rows "
+        "with empty values are not counted: the empty value checks answer for "
+        "them. While the list is empty the check does not run."
+    ),
+    "Исправить значения на утверждённые или добавить пропущенные в "
+    "список: SELECT DISTINCT поле FROM ... WHERE btrim(поле) <> '' "
+    "ORDER BY 1.": (
+        "Fix the values to the approved ones or add the missing ones to the "
+        "list: SELECT DISTINCT field FROM ... WHERE btrim(field) <> '' "
+        "ORDER BY 1."
+    ),
+    "Значения-заглушки": "Placeholder values",
+    "Вместо NULL записано «нет данных», «-», «?» или «N/A».": (
+        "\"no data\", \"-\", \"?\" or \"N/A\" is written instead of NULL."
+    ),
+    "Проверка ищет текстовые значения, которыми заменяют пропуск: "
+    "«нет данных», «нет», «неизвестно», дефисы, вопросительный знак, "
+    "«n/a», «null». Для фильтров и соединений это обычные строки, "
+    "поэтому IS NULL их не находит, а группировка и сводки считают их "
+    "заполненными: категория «нет данных» попадает в отчёты как "
+    "настоящее значение и завышает полноту данных.": (
+        "The check looks for text values used instead of a gap: \"no data\", "
+        "\"none\", \"unknown\", dashes, a question mark, \"n/a\", \"null\". For "
+        "filters and joins these are ordinary strings, so IS NULL does not "
+        "find them, while grouping and summaries count them as filled: the "
+        "\"no data\" category gets into reports as a real value and inflates "
+        "data completeness."
+    ),
+    "Заменить заглушки на NULL или на реальное значение: UPDATE ... SET "
+    "поле = NULL WHERE btrim(поле) ~* '^(нет|неизвестно|-|n/a)$'.": (
+        "Replace the placeholders with NULL or a real value: UPDATE ... SET "
+        "field = NULL WHERE btrim(field) ~* '^(нет|неизвестно|-|n/a)$'."
+    ),
+    "Значения не по шаблону": "Values that break the pattern",
+    "Значение не совпадает с шаблоном из настроек.": (
+        "The value does not match the pattern from the settings."
+    ),
+    "Проверка сверяет текстовые значения с регулярными выражениями из "
+    "настроек — кадастровыми номерами, ИНН, телефонами, адресами "
+    "электронной почты. Шаблоны задаются в окне «Пороги», по строке на "
+    "поле в виде «колонка | выражение»; вместо имени колонки можно "
+    "указать *, тогда шаблон применяется ко всем текстовым столбцам. "
+    "Значения не по шаблону обычно означают опечатку или лишний "
+    "текст в поле и ломают формальную проверку и обмен данными. Пока "
+    "шаблоны не заданы, проверка не выполняется.": (
+        "The check matches text values against regular expressions from the "
+        "settings — cadastral numbers, tax IDs, phone numbers, e-mail "
+        "addresses. The patterns are set in the Thresholds dialog, one line per "
+        "field as \"column | expression\"; instead of a column name you can put "
+        "*, then the pattern applies to all text columns. Values that break the "
+        "pattern usually mean a typo or extra text in the field and break formal "
+        "validation and data exchange. While no patterns are set the check does "
+        "not run."
+    ),
+    "Привести значения к утверждённому формату: SELECT * FROM ... "
+    "WHERE поле !~ '<шаблон>' — или задать шаблон точнее, если поле "
+    "допускает несколько форм записи.": (
+        "Bring the values to the approved format: SELECT * FROM ... "
+        "WHERE field !~ '<pattern>' — or set the pattern more precisely if the "
+        "field allows several forms."
+    ),
+    "Полностью пустые строки": "Completely empty rows",
+    "В записи нет ни одного заполненного атрибутивного поля.": (
+        "The record has no filled attribute field at all."
+    ),
+    "Проверка считает объекты, у которых все атрибутивные столбцы "
+    "(все, кроме геометрического) пусты или состоят из пробелов. "
+    "Такие строки остаются после неудачного импорта, удаления "
+    "атрибутов или создания объекта без ввода данных: на карте это "
+    "безымянный объект, в таблице — мусорная запись, а в сводках — "
+    "лишний объект без категории.": (
+        "The check counts features whose attribute columns (all except the "
+        "geometry one) are empty or consist of spaces. Such rows are left after "
+        "a failed import, attribute deletion or creating a feature without "
+        "entering data: on the map it is a nameless feature, in the table a "
+        "junk record and in summaries an extra feature without a category."
+    ),
+    "Просмотреть найденные объекты на карте и заполнить или удалить "
+    "их: SELECT * FROM ... WHERE все атрибутивные столбцы пусты.": (
+        "Review the found features on the map and fill or delete them: "
+        "SELECT * FROM ... WHERE all attribute columns are empty."
+    ),
+    "Кириллица вперемешку с латиницей": "Cyrillic mixed with Latin",
+    "В значении одновременно есть русские и латинские буквы.": (
+        "The value contains both Russian and Latin letters at the same time."
+    ),
+    "Проверка ищет текстовые значения, в которых одновременно есть "
+    "кириллица и латиница («Роccия» с латинскими c). Внешне такие "
+    "значения неотличимы от правильных, поэтому не находятся поиском по "
+    "точному значению, не совпадают при соединении таблиц и плодят "
+    "дубли справочников. Обычно это следствие копирования из PDF, Word "
+    "и веб-страниц, где похожие буквы подменяются.": (
+        "The check looks for text values that contain Cyrillic and Latin "
+        "letters at the same time (\"Роccия\" with a Latin c). Such values look "
+        "identical to correct ones, so they are not found by an exact value "
+        "search, do not match when tables are joined and multiply duplicate "
+        "entries in reference lists. Usually this comes from copying from PDF, "
+        "Word and web pages where look-alike letters get substituted."
+    ),
+    "Просмотреть найденные значения (SELECT DISTINCT поле ... WHERE поле "
+    "~ '[А-Яа-яЁё]' AND поле ~ '[A-Za-z]') и исправить латинские буквы "
+    "на кириллические; при массовой подмене — заменить их через "
+    "translate() или перезалить поле из справочника.": (
+        "Review the found values (SELECT DISTINCT field ... WHERE field "
+        "~ '[А-Яа-яЁё]' AND field ~ '[A-Za-z]') and replace the Latin letters "
+        "with Cyrillic ones; for mass substitution replace them through "
+        "translate() or reload the field from the reference list."
+    ),
     "Аномальная длина текста": "Abnormal text length",
     "Длина значения резко отличается от средней по столбцу.": (
         "The value length differs sharply from the column average."
@@ -907,6 +1098,34 @@ EN_TRANSLATIONS = {
         "Move the type into public: ALTER EXTENSION postgis SET SCHEMA public or cast the column to public.geometry."
     ),
     "Доля мёртвых строк, %": "Dead row share, %",
+    "Значения справочника НСИ (по одному в строке)": (
+        "Reference list values (one per line)"
+    ),
+    "Список допустимых значений для проверки «Значения вне "
+    "справочника НСИ»: каждое значение с новой строки или через "
+    "точку с запятой. Сравнение идёт с обрезанными пробелами и "
+    "чувствительно к регистру. Пока список пуст, проверка не "
+    "выполняется.": (
+        "The allowed values list for the \"Values outside the reference list\" "
+        "check: every value on its own line or separated by a semicolon. The "
+        "comparison uses trimmed values and is case sensitive. While the list "
+        "is empty the check does not run."
+    ),
+    "Шаблоны полей: колонка | регулярное выражение": (
+        "Field patterns: column | regular expression"
+    ),
+    "Шаблоны для проверки «Значения не по шаблону»: в каждой "
+    "строке сначала имя колонки, потом вертикальная черта и "
+    "регулярное выражение, например cadnum|^\\d{2}:\\d{2}:\\d{6,7}:\\d+$. "
+    "Символ * вместо имени колонки задаёт шаблон для всех "
+    "текстовых столбцов. Пока шаблоны не заданы, проверка не "
+    "выполняется.": (
+        "Patterns for the \"Values that break the pattern\" check: in every "
+        "line the column name, then a vertical bar and a regular expression, "
+        "for example cadnum|^\\d{2}:\\d{2}:\\d{6,7}:\\d+$. The * symbol instead "
+        "of a column name sets the pattern for all text columns. While no "
+        "patterns are set the check does not run."
+    ),
     "Пороги применяются к проверкам «Слишком много вершин», «Микрообъекты», «Микролинии», «Слишком много частей», «Разнесённые мультигеометрии», «Очень крупная геометрия», «Устаревшая статистика таблицы», «Почти дубли геометрий», «Сливеры (узкие щели)» и «Раздувание таблицы».": (
         "The thresholds apply to the checks \"Too many vertices\", \"Tiny polygons\", \"Tiny lines\", \"Too many parts\", \"Scattered multi-geometries\", \"Very large geometry\", \"Stale table statistics\", \"Near-duplicate geometries\", \"Slivers (narrow gaps)\" and \"Table bloat\"."
     ),

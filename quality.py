@@ -85,6 +85,67 @@ def save_thresholds(values) -> None:
             settings.setValue(THRESHOLD_KEY + "/" + name, values[name])
 
 
+# Справочник значений и шаблоны полей — строки в настройках, а не числа:
+# в диалоге порогов это многострочные поля.
+REFERENCE_KEY = THRESHOLD_KEY + "/reference_values"
+PATTERN_KEY = THRESHOLD_KEY + "/field_patterns"
+
+
+def parse_reference_values(text: str) -> List[str]:
+    """Разобрать список допустимых значений: по строке или через точку с запятой."""
+
+    items = []
+    for line in str(text or "").splitlines():
+        for part in line.split(";"):
+            value = part.strip()
+            if value and value not in items:
+                items.append(value)
+    return items
+
+
+def load_reference_values() -> List[str]:
+    """Допустимые значения справочника НСИ из настроек."""
+
+    return parse_reference_values(QSettings().value(REFERENCE_KEY, ""))
+
+
+def save_reference_values(text: str) -> None:
+    """Сохранить список допустимых значений в настройках."""
+
+    QSettings().setValue(REFERENCE_KEY, str(text or ""))
+
+
+def parse_field_patterns(text: str) -> dict:
+    """Разобрать шаблоны полей: строки вида «колонка|регулярное выражение».
+
+    Символ ``*`` вместо имени колонки задаёт шаблон для всех текстовых
+    столбцов таблицы.
+    """
+
+    patterns = {}
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        name, pattern = line.split("|", 1)
+        name = name.strip()
+        pattern = pattern.strip()
+        if name and pattern:
+            patterns[name] = pattern
+    return patterns
+
+
+def load_field_patterns() -> dict:
+    """Шаблоны полей из настроек: имя столбца — регулярное выражение."""
+
+    return parse_field_patterns(QSettings().value(PATTERN_KEY, ""))
+
+
+def save_field_patterns(text: str) -> None:
+    """Сохранить шаблоны полей в настройках."""
+
+    QSettings().setValue(PATTERN_KEY, str(text or ""))
+
+
 @dataclass(frozen=True)
 class QualityCheck:
     """Описание одной проверки качества данных."""
@@ -1188,12 +1249,18 @@ class AttributeCheck:
     condition: str = ""
     # Проверка по умолчанию выключена: она слишком долгая для обычного прогона.
     enabled_by_default: bool = True
+    # Условие содержит {values} — список значений справочника из настроек.
+    uses_reference: bool = False
+    # Условие содержит {pattern} — шаблон поля из настроек.
+    uses_pattern: bool = False
 
 
 MODE_OR = "or"
 MODE_PER_COLUMN = "per_column"
 MODE_GROUP = "group"
 MODE_DUPLICATES = "duplicates"
+# Строка без единого заполненного атрибутивного поля.
+MODE_EMPTY_ROWS = "empty_rows"
 
 ATTRIBUTE_CHECKS: List[AttributeCheck] = [
     AttributeCheck(
@@ -1318,6 +1385,72 @@ ATTRIBUTE_CHECKS: List[AttributeCheck] = [
         condition="{col} ~ '[[:cntrl:]]'",
     ),
     AttributeCheck(
+        key="attr_mixed_script",
+        title="Кириллица вперемешку с латиницей",
+        summary="В значении одновременно есть русские и латинские буквы.",
+        description=(
+            "Проверка ищет текстовые значения, в которых одновременно есть "
+            "кириллица и латиница («Роccия» с латинскими c). Внешне такие "
+            "значения неотличимы от правильных, поэтому не находятся поиском по "
+            "точному значению, не совпадают при соединении таблиц и плодят "
+            "дубли справочников. Обычно это следствие копирования из PDF, Word "
+            "и веб-страниц, где похожие буквы подменяются."
+        ),
+        fix=(
+            "Просмотреть найденные значения (SELECT DISTINCT поле ... WHERE поле "
+            "~ '[А-Яа-яЁё]' AND поле ~ '[A-Za-z]') и исправить латинские буквы "
+            "на кириллические; при массовой подмене — заменить их через "
+            "translate() или перезалить поле из справочника."
+        ),
+        kind="text",
+        condition="{col} ~ '[А-Яа-яЁё]' AND {col} ~ '[A-Za-z]'",
+    ),
+    AttributeCheck(
+        key="attr_case_duplicates",
+        title="Дубликаты без учёта регистра и пробелов",
+        summary="Значения совпадают после приведения к нижнему регистру и обрезки.",
+        description=(
+            "Для каждого текстового столбца значения сравниваются без учёта "
+            "регистра и пробелов по краям: «Москва», « москва » и «МОСКВА» "
+            "попадают в одну группу. Обычно это следствие ручного ввода и "
+            "склейки данных из разных источников. Такие записи не находятся "
+            "поиском по точному значению, дают двойные категории в справочниках "
+            "и мешают соединению слоёв по названию."
+        ),
+        fix=(
+            "Привести значения к единому написанию: UPDATE ... SET поле = "
+            "initcap(lower(btrim(поле))) — или перезалить поле из справочника."
+        ),
+        kind="text",
+        mode=MODE_PER_COLUMN,
+        condition=(
+            "SELECT COALESCE(sum(n - 1), 0) FROM (\n"
+            "  SELECT count(*) AS n FROM {table}\n"
+            "  WHERE {col} IS NOT NULL AND btrim({col}) <> ''\n"
+            "  GROUP BY lower(btrim({col})) HAVING count(*) > 1\n"
+            ") AS d"
+        ),
+    ),
+    AttributeCheck(
+        key="attr_unicode_spaces",
+        title="Unicode-пробелы",
+        summary="В тексте неразрывные и другие Unicode-пробелы вместо обычных.",
+        description=(
+            "Проверка ищет неразрывный пробел (U+00A0), узкий неразрывный "
+            "(U+202F) и цифровой (U+2007): они попадают в данные при "
+            "копировании из Excel, Word и веб-страниц. Снаружи такие "
+            "значения выглядят обычными, но на них не срабатывает поиск по "
+            "пробелу, ломается разбор CSV и не строится индекс по выражению."
+        ),
+        fix=(
+            "Заменить Unicode-пробелы обычными: UPDATE ... SET поле = "
+            "translate(поле, chr(160) || chr(8239) || chr(8199), '   ') — или "
+            "regexp_replace(поле, E'[\\u00A0\\u202F\\u2007]', ' ', 'g')."
+        ),
+        kind="text",
+        condition="{col} ~ E'[\\u00A0\\u202F\\u2007]'",
+    ),
+    AttributeCheck(
         key="attr_outlier_length",
         title="Аномальная длина текста",
         summary="Длина значения резко отличается от средней по столбцу.",
@@ -1384,6 +1517,26 @@ ATTRIBUTE_CHECKS: List[AttributeCheck] = [
         ),
     ),
     AttributeCheck(
+        key="attr_date_future",
+        title="Даты в будущем",
+        summary="Дата позже текущей.",
+        description=(
+            "Проверка ищет значения дат позже текущего дня (поле > "
+            "current_date). Так выглядят опечатки в годе — 2027 вместо 2026 — "
+            "и нулевые даты, записанные будущим числом. Проверка «Даты вне "
+            "разумного диапазона» допускает даты на год вперёд, поэтому "
+            "опечатки в пределах года ловит только эта. Такие записи портят "
+            "хронологию в отчётах, попадают в фильтры «за период» и делают "
+            "неверными сводки по годам."
+        ),
+        fix=(
+            "Просмотреть найденные значения и исправить год вручную: "
+            "SELECT * FROM ... WHERE поле > current_date ORDER BY поле."
+        ),
+        kind="date",
+        condition="{col} > current_date",
+    ),
+    AttributeCheck(
         key="attr_attribute_duplicates",
         title="Дубли по атрибутам ( очень долго! )",
         summary=(
@@ -1412,6 +1565,95 @@ ATTRIBUTE_CHECKS: List[AttributeCheck] = [
         kind="all",
         mode=MODE_DUPLICATES,
         enabled_by_default=False,
+    ),
+    AttributeCheck(
+        key="attr_reference_values",
+        title="Значения вне справочника НСИ",
+        summary="Значение не входит в список допустимых значений.",
+        description=(
+            "Проверка сравнивает текстовые значения со списком из настроек "
+            "(поле «Значения справочника НСИ» в окне «Пороги»): всё, чего в "
+            "списке нет, считается ошибкой. Так ловятся опечатки и "
+            "неутверждённые написания в справочных полях — названиях районов, "
+            "статусах, категориях, — а также значения, пришедшие из чужого "
+            "источника. Строки с пустыми значениями не считаются: за них "
+            "отвечают проверки пустых значений. Пока список пуст, проверка не "
+            "выполняется."
+        ),
+        fix=(
+            "Исправить значения на утверждённые или добавить пропущенные в "
+            "список: SELECT DISTINCT поле FROM ... WHERE btrim(поле) <> '' "
+            "ORDER BY 1."
+        ),
+        kind="text",
+        condition="btrim({col}) <> '' AND btrim({col}) NOT IN ({values})",
+        uses_reference=True,
+        enabled_by_default=False,
+    ),
+    AttributeCheck(
+        key="attr_placeholder_values",
+        title="Значения-заглушки",
+        summary="Вместо NULL записано «нет данных», «-», «?» или «N/A».",
+        description=(
+            "Проверка ищет текстовые значения, которыми заменяют пропуск: "
+            "«нет данных», «нет», «неизвестно», дефисы, вопросительный знак, "
+            "«n/a», «null». Для фильтров и соединений это обычные строки, "
+            "поэтому IS NULL их не находит, а группировка и сводки считают их "
+            "заполненными: категория «нет данных» попадает в отчёты как "
+            "настоящее значение и завышает полноту данных."
+        ),
+        fix=(
+            "Заменить заглушки на NULL или на реальное значение: UPDATE ... SET "
+            "поле = NULL WHERE btrim(поле) ~* '^(нет|неизвестно|-|n/a)$'."
+        ),
+        kind="text",
+        condition=(
+            "btrim({col}) ~* "
+            "'^(нет|нет данных|нет сведений|неизвестно|-+|—|\\?|n/?a|null|none)$'"
+        ),
+    ),
+    AttributeCheck(
+        key="attr_pattern_mismatch",
+        title="Значения не по шаблону",
+        summary="Значение не совпадает с шаблоном из настроек.",
+        description=(
+            "Проверка сверяет текстовые значения с регулярными выражениями из "
+            "настроек — кадастровыми номерами, ИНН, телефонами, адресами "
+            "электронной почты. Шаблоны задаются в окне «Пороги», по строке на "
+            "поле в виде «колонка | выражение»; вместо имени колонки можно "
+            "указать *, тогда шаблон применяется ко всем текстовым столбцам. "
+            "Значения не по шаблону обычно означают опечатку или лишний "
+            "текст в поле и ломают формальную проверку и обмен данными. Пока "
+            "шаблоны не заданы, проверка не выполняется."
+        ),
+        fix=(
+            "Привести значения к утверждённому формату: SELECT * FROM ... "
+            "WHERE поле !~ '<шаблон>' — или задать шаблон точнее, если поле "
+            "допускает несколько форм записи."
+        ),
+        kind="text",
+        condition="{col} !~ {pattern}",
+        uses_pattern=True,
+        enabled_by_default=False,
+    ),
+    AttributeCheck(
+        key="attr_empty_rows",
+        title="Полностью пустые строки",
+        summary="В записи нет ни одного заполненного атрибутивного поля.",
+        description=(
+            "Проверка считает объекты, у которых все атрибутивные столбцы "
+            "(все, кроме геометрического) пусты или состоят из пробелов. "
+            "Такие строки остаются после неудачного импорта, удаления "
+            "атрибутов или создания объекта без ввода данных: на карте это "
+            "безымянный объект, в таблице — мусорная запись, а в сводках — "
+            "лишний объект без категории."
+        ),
+        fix=(
+            "Просмотреть найденные объекты на карте и заполнить или удалить "
+            "их: SELECT * FROM ... WHERE все атрибутивные столбцы пусты."
+        ),
+        kind="all",
+        mode=MODE_EMPTY_ROWS,
     ),
 ]
 
@@ -1851,6 +2093,8 @@ def build_attribute_sql(
     check: AttributeCheck,
     table: SpatialTable,
     columns: Sequence[Tuple[str, str]],
+    reference: Optional[Sequence[str]] = None,
+    patterns: Optional[dict] = None,
 ) -> Optional[str]:
     """Собрать SQL проверки атрибутов; None — проверка не применима."""
 
@@ -1862,8 +2106,37 @@ def build_attribute_sql(
     if not usable:
         return None
 
+    values_sql = ""
+    if check.uses_reference:
+        if reference is None:
+            reference = load_reference_values()
+        if not reference:
+            return None
+        values_sql = ", ".join(_sql_literal(value) for value in reference)
+
+    if check.uses_pattern:
+        if patterns is None:
+            patterns = load_field_patterns()
+        if not patterns:
+            return None
+        wildcard = patterns.get("*")
+        usable = [
+            (name, kind)
+            for name, kind in usable
+            if patterns.get(name) or wildcard
+        ]
+        if not usable:
+            return None
+
     def render(template: str, column: str) -> str:
-        return template.format(
+        # Шаблон выражения и список справочника подставляются текстом до
+        # format(): фигурные скобки в регулярном выражении экранируются.
+        text = template.replace("{values}", values_sql.replace("{", "{{").replace("}", "}}"))
+        if check.uses_pattern:
+            pattern = (patterns or {}).get(column) or (patterns or {}).get("*", "")
+            literal = _sql_literal(pattern).replace("{", "{{").replace("}", "}}")
+            text = text.replace("{pattern}", literal)
+        return text.format(
             col=quote_ident(column),
             table=table.qualified,
         )
@@ -1887,10 +2160,29 @@ def build_attribute_sql(
         parts = [
             "(" + render(check.condition, name) + ")" for name, _kind in usable
         ]
+        # Каждый блок считает одно число, поэтому колонка результата получает
+        # общее имя c — иначе sum() не к чему привязать.
         return (
             "SELECT COALESCE(sum(c), 0) FROM ("  # nosec B608 - только кавыченные идентификаторы и константы
             + " UNION ALL ".join(parts)
+            + ") AS parts(c)"
         )
+
+    if check.mode == MODE_EMPTY_ROWS:
+        # Строка пуста, если НИ ОДНО атрибутивное поле не заполнено: пустая
+        # строка и NULL считаются одинаково, числа и даты приводятся к тексту
+        # явно, чтобы btrim работал для любого типа.
+        filled = " OR ".join(
+            "({c} IS NOT NULL AND btrim({c}::text) <> '')".format(
+                c=quote_ident(name)
+            )
+            for name, _kind in usable
+        )
+        return (
+            "SELECT count(*) FROM {table} WHERE NOT ("  # nosec B608 - только кавыченные идентификаторы и константы
+            + filled
+            + ")"
+        ).format(table=table.qualified)
 
     conditions = " OR ".join(
         "(" + render(check.condition, name) + ")" for name, _kind in usable
@@ -1906,10 +2198,12 @@ def run_attribute_check(
     table: SpatialTable,
     check: AttributeCheck,
     columns: Sequence[Tuple[str, str]],
+    reference: Optional[Sequence[str]] = None,
+    patterns: Optional[dict] = None,
 ) -> Optional[int]:
     """Выполнить проверку атрибутов и вернуть число проблемных объектов."""
 
-    sql = build_attribute_sql(check, table, columns)
+    sql = build_attribute_sql(check, table, columns, reference, patterns)
     if sql is None:
         return None
     query = QSqlQuery(db)
@@ -1957,6 +2251,10 @@ class AttributeTask(QThread):
             db = open_connection(self._connection, self.CONNECTION_TAG)
             total = len(self._checks) * len(self._tables)
             done = 0
+            # Справочник и шаблоны читаются один раз на прогон: проверки идут
+            # последовательно, а настройки меняются редко.
+            reference = load_reference_values()
+            patterns = load_field_patterns()
             for check in self._checks:
                 if self._cancel_requested:
                     self.finished_all.emit(True, "")
@@ -1971,7 +2269,9 @@ class AttributeTask(QThread):
                     details: List[Tuple[str, str, str, object]] = []
                     try:
                         columns = fetch_attribute_columns(db, table)
-                        count = run_attribute_check(db, table, check, columns)
+                        count = run_attribute_check(
+                            db, table, check, columns, reference, patterns
+                        )
                         if check.mode == MODE_DUPLICATES and count:
                             details = duplicate_details(db, table, columns)
                     except Exception as exc:  # noqa: BLE001

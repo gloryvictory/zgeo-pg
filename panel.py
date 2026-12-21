@@ -26,6 +26,7 @@ from qgis.PyQt.QtWidgets import (
     QMenu,
     QMessageBox,
     QProgressBar,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -80,7 +81,11 @@ from .quality import (
     AttributeTask,
     QualityTask,
     check_by_key,
+    load_field_patterns,
+    load_reference_values,
     load_thresholds,
+    save_field_patterns,
+    save_reference_values,
     save_thresholds,
 )
 from .sql_errors import readable_error
@@ -254,6 +259,49 @@ class ThresholdsDialog(QDialog):
             form.addLayout(row)
         layout.addLayout(form)
 
+        # Нечисловые настройки проверок: справочник НСИ и шаблоны полей.
+        self._text_labels: List[Tuple[QLabel, str]] = []
+        self._editors: Dict[str, QPlainTextEdit] = {}
+        for name, label, value, hint in (
+            (
+                "reference",
+                "Значения справочника НСИ (по одному в строке)",
+                "\n".join(load_reference_values()),
+                "Список допустимых значений для проверки «Значения вне "
+                "справочника НСИ»: каждое значение с новой строки или через "
+                "точку с запятой. Сравнение идёт с обрезанными пробелами и "
+                "чувствительно к регистру. Пока список пуст, проверка не "
+                "выполняется.",
+            ),
+            (
+                "patterns",
+                "Шаблоны полей: колонка | регулярное выражение",
+                "\n".join(
+                    "{}|{}".format(name, pattern)
+                    for name, pattern in load_field_patterns().items()
+                ),
+                "Шаблоны для проверки «Значения не по шаблону»: в каждой "
+                "строке сначала имя колонки, потом вертикальная черта и "
+                "регулярное выражение, например cadnum|^\\d{2}:\\d{2}:\\d{6,7}:\\d+$. "
+                "Символ * вместо имени колонки задаёт шаблон для всех "
+                "текстовых столбцов. Пока шаблоны не заданы, проверка не "
+                "выполняется.",
+            ),
+        ):
+            caption = QLabel(label)
+            caption.setWordWrap(True)
+            self._text_labels.append((caption, label))
+            editor = QPlainTextEdit()
+            editor.setPlainText(value)
+            editor.setFixedHeight(64)
+            editor.setToolTip(tr(hint))
+            caption.setToolTip(tr(hint))
+            self._tips.append((editor, hint))
+            self._tips.append((caption, hint))
+            self._editors[name] = editor
+            layout.addWidget(caption)
+            layout.addWidget(editor)
+
         self._hint = QLabel()
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
@@ -272,6 +320,8 @@ class ThresholdsDialog(QDialog):
     def retranslate(self) -> None:
         for caption, source in self._labels:
             caption.setText(tr(source))
+        for caption, source in self._text_labels:
+            caption.setText(tr(source))
         for widget, source in self._tips:
             widget.setToolTip(tr(source))
         self._save_button.setText(tr("Сохранить"))
@@ -288,6 +338,8 @@ class ThresholdsDialog(QDialog):
 
     def _save(self) -> None:
         save_thresholds({name: spin.value() for name, spin in self._spins.items()})
+        save_reference_values(self._editors["reference"].toPlainText())
+        save_field_patterns(self._editors["patterns"].toPlainText())
         self.accept()
 
 
