@@ -688,6 +688,245 @@ EN_TRANSLATIONS = {
         "Review the found features on the map and fill or delete them: "
         "SELECT * FROM ... WHERE all attribute columns are empty."
     ),
+    "Невалидные индексы": "Invalid indexes",
+    "В таблице есть индекс с признаком indisvalid = false.": (
+        "The table has an index with indisvalid = false."
+    ),
+    "Индекс невалиден, если CREATE INDEX CONCURRENTLY был прерван или упал: в каталоге такая запись остаётся, но планировщик её не использует. Вставка продолжает платить за обслуживание индекса, а поиск по нему идёт полным перебором: таблица растёт, запросы замедляются без пользы от индекса. Проверка смотрит на pg_index.indisvalid и не читает данные.": (
+        "An index is invalid when CREATE INDEX CONCURRENTLY was interrupted or failed: the catalog keeps the entry, but the planner does not use it. Inserts keep paying for index maintenance while lookups fall back to a full scan: the table grows and queries slow down without any benefit from the index. The check reads pg_index.indisvalid and does not touch the data."
+    ),
+    "Пересоздать индекс без блокировки: DROP INDEX CONCURRENTLY <индекс>; CREATE INDEX CONCURRENTLY ... USING gist (geom).": (
+        "Recreate the index without locking: DROP INDEX CONCURRENTLY <index>; CREATE INDEX CONCURRENTLY ... USING gist (geom)."
+    ),
+    "Последовательность отстаёт от max()": "Sequence lags behind max()",
+    "Последнее значение sequence меньше максимума в столбце.": (
+        "The sequence last_value is below the column maximum."
+    ),
+    "Проверка сравнивает last_value связанной последовательности с максимумом столбца, к которому она привязана (serial, identity). Если последовательность отстаёт, следующий INSERT упадёт на конфликте ключа. Так бывает после COPY и восстановления дампа, когда данные пришли с явными идентификаторами, а последовательность не двигали. Проверка работает по каталогу, данные не изменяются.": (
+        "The check compares the last_value of the attached sequence with the maximum of the column it belongs to (serial, identity). When the sequence lags behind, the next INSERT fails with a unique key conflict. This happens after COPY and dump restores where the rows came with explicit identifiers and the sequence was never advanced. The check runs over the catalog and does not modify the data."
+    ),
+    "Подтянуть последовательность к данным: SELECT setval('<последовательность>', (SELECT max(<столбец>) FROM <таблица>)).": (
+        "Move the sequence up to the data: SELECT setval('<sequence>', (SELECT max(<column>) FROM <table>))."
+    ),
+    "Autovacuum отключён или не работал": "Autovacuum disabled or not running",
+    "Вакуума не было дольше порога или он запрещён опциями таблицы.": (
+        "No vacuum for longer than the threshold or disabled by table options."
+    ),
+    "Проверка ищет таблицы, у которых autovacuum выключен через reloptions (autovacuum_enabled=false) или у которых есть мёртвые строки и нет вакуума дольше порога из настроек — по умолчанию 7 дней. Свежая таблица без мёртвых строк не считается проблемой. Без очистки мёртвые строки остаются в страницах: таблица пухнет, карта и выборки читают лишние страницы, а проверки качества идут дольше. Сведения берутся из pg_stat_user_tables.": (
+        "The check looks for tables where autovacuum is disabled through reloptions (autovacuum_enabled=false) or that hold dead rows and have had no vacuum for longer than the threshold from the settings — 7 days by default. A fresh table without dead rows is not flagged. Without cleanup dead rows stay in the pages: the table bloats, the map and selections read extra pages and quality checks take longer. The information comes from pg_stat_user_tables."
+    ),
+    "Включить autovacuum для таблицы: ALTER TABLE ... SET (autovacuum_enabled = true) и выполнить VACUUM (ANALYZE) ...; при сильном раздутии — VACUUM FULL или pg_repack.": (
+        "Enable autovacuum for the table: ALTER TABLE ... SET (autovacuum_enabled = true) and run VACUUM (ANALYZE) ...; with heavy bloat use VACUUM FULL or pg_repack."
+    ),
+    "Нет CLUSTER по GiST": "No CLUSTER by GiST",
+    "Таблица не кластеризована по пространственному индексу.": (
+        "The table is not clustered by its spatial index."
+    ),
+    "Проверка ищет таблицы с GiST-индексом по геометрии, который не помечен как кластерный (pg_index.indisclustered). После CLUSTER строки лежат в порядке индекса, и выборка по рамке читает несколько страниц подряд вместо сотен разбросанных: отрисовка карты и фильтры по bbox идут заметно быстрее. Признак сбрасывается после VACUUM FULL и пересоздания таблицы.": (
+        "The check looks for tables with a GiST index on the geometry that is not marked as clustered (pg_index.indisclustered). After CLUSTER the rows are stored in index order, and a bounding box query reads a few consecutive pages instead of hundreds of scattered ones: map drawing and bbox filters get noticeably faster. The flag is reset by VACUUM FULL and by recreating the table."
+    ),
+    "Кластеризовать таблицу по индексу: CLUSTER <схема>.<таблица> USING <gist-индекс>; на большой таблице без блокировки — pg_repack --table ... --order-by geom.": (
+        "Cluster the table by the index: CLUSTER <schema>.<table> USING <gist-index>; on a large table without locking use pg_repack --table ... --order-by geom."
+    ),
+    "Раздутые индексы": "Bloated indexes",
+    "Индексы по размеру превышают порог от объёма данных.": (
+        "Indexes exceed the configured share of the table data size."
+    ),
+    "Проверка сравнивает размер каждого индекса с объёмом данных таблицы (pg_relation_size) и помечает индексы больше порога из настроек — по умолчанию 100 % от данных. Таблицы меньше 1 МБ пропускаются: на них индекс всегда больше самих данных. Индексы растут от частых UPDATE и DELETE: освободившееся место не возвращается, и каждый поиск читает пустые страницы. Оценка по размеру не требует расширения pgstattuple; точную карту листьев даёт SELECT * FROM pgstatindex('<индекс>') из pgstattuple.": (
+        "The check compares the size of every index with the size of the table data (pg_relation_size) and flags indexes larger than the threshold from the settings — 100 % of the data by default. Tables under 1 MB are skipped: on them an index is always bigger than the data itself. Indexes grow with frequent UPDATE and DELETE: the freed space is not returned and every lookup reads empty pages. The size estimate needs no pgstattuple extension; the exact leaf map comes from SELECT * FROM pgstatindex('<index>') in pgstattuple."
+    ),
+    "Пересоздать индекс без блокировки: REINDEX INDEX CONCURRENTLY <индекс> или pg_repack --table ... .": (
+        "Recreate the index without locking: REINDEX INDEX CONCURRENTLY <index> or pg_repack --table ... ."
+    ),
+    "Проверки PostgreSQL": "PostgreSQL checks",
+    "Давность вакуума, дней": "Vacuum age, days",
+    "Размер индексов от данных, %": "Index size vs data, %",
+    "Если в таблице есть мёртвые строки и вакуума не было дольше этого числа дней, проверка «Autovacuum отключён или не работал» отметит таблицу. По умолчанию 7 дней.": (
+        "If a table holds dead rows and has had no vacuum for longer than this number of days, the \"Autovacuum disabled or not running\" check flags it. 7 days by default."
+    ),
+    "Индекс, размер которого больше этого процента от объёма данных таблицы, считается раздутым: свободное место от UPDATE и DELETE не возвращается, и поиск читает пустые страницы. Таблицы меньше 1 МБ не проверяются — на них индекс всегда больше данных. Проверка «Раздутые индексы». По умолчанию 100 %.": (
+        "An index larger than this percentage of the table data size counts as bloated: the space freed by UPDATE and DELETE is not returned and lookups read empty pages. Tables under 1 MB are not checked — an index there is always larger than the data. Check \"Bloated indexes\". 100 % by default."
+    ),
+    "Полностью пустой столбец": "Completely empty column",
+    "В столбце нет ни одного заполненного значения.": "The column has no filled value at all.",
+    "Проверка находит атрибутивные столбцы, у которых все значения NULL: поле объявлено, но данные в него никогда не попадали — признак незавершённого импорта или поля, которое не заполняет источник. Пустой столбец занимает место в каждой строке, попадает в выгрузки и выборки пустой колонкой, а фильтры и сводки по нему всегда дают NULL. Строки пустой таблицы не считаются.": (
+        "The check finds attribute columns where every value is NULL: the field is declared but no data ever got into it — a sign of an unfinished import or a field the source does not fill. An empty column takes space in every row, shows up as an empty column in exports and selections, and filters and summaries over it always return NULL. Rows of an empty table are not counted."
+    ),
+    "Заполнить столбец из источника или убрать его из таблицы: ALTER TABLE ... DROP COLUMN ... — если поле не нужно.": (
+        "Fill the column from the source or remove it from the table: ALTER TABLE ... DROP COLUMN ... — if the field is not needed."
+    ),
+    "Отрицательные и вне диапазона значения": "Negative and out-of-range values",
+    "Число меньше нуля или выходит за границы из настроек.": "The number is below zero or outside the configured bounds.",
+    "Проверка смотрит на числовые столбцы: значения меньше нуля считаются проблемой всегда — площади, расстояния, население и коды не бывают отрицательными, а минус обычно появляется от ошибки расчёта или формата. Если для столбца задан диапазон в окне «Пороги» («Диапазоны числовых полей: колонка | мин | макс»), проверяются его границы, а не ноль: так ловятся выбросы вроде года 2062 или площади в квадратных километрах вместо метров.": (
+        "The check looks at numeric columns: values below zero always count as a problem — areas, distances, population and codes are never negative, and a minus usually comes from a calculation or format error. When a range is set for the column in the Thresholds dialog (\"Numeric field ranges: column | min | max\"), its bounds are checked instead of zero: this catches outliers such as the year 2062 or an area in square kilometres instead of metres."
+    ),
+    "Исправить значения вручную или заменить невозможные на NULL: UPDATE ... SET поле = NULL WHERE поле < 0.": (
+        "Fix the values by hand or replace impossible ones with NULL: UPDATE ... SET field = NULL WHERE field < 0."
+    ),
+    "Невидимые символы": "Invisible characters",
+    "В тексте есть zero-width space, BOM или мягкий перенос.": "The text holds a zero-width space, a BOM or a soft hyphen.",
+    "Проверка ищет невидимые символы, которые не ловит проверка управляющих: пробел нулевой ширины (U+200B), метка порядка байтов (U+FEFF) и мягкий перенос (U+00AD). Они приходят при копировании из Word, PDF и веб-страниц, глазом не видны, но ломают сравнение строк, поиск по точному значению и соединение таблиц: «Москва» с невидимым символом не равна «Москва».": (
+        "The check looks for invisible characters that the control character check does not catch: a zero-width space (U+200B), a byte order mark (U+FEFF) and a soft hyphen (U+00AD). They come in when copying from Word, PDF and web pages, are invisible to the eye, but break string comparison, exact value search and table joins: \"Москва\" with an invisible character is not equal to \"Москва\"."
+    ),
+    "Удалить невидимые символы: UPDATE ... SET поле = regexp_replace(поле, E'[\\u200B\\uFEFF\\u00AD]', '', 'g').": (
+        "Remove the invisible characters: UPDATE ... SET field = regexp_replace(field, E'[\\u200B\\uFEFF\\u00AD]', '', 'g')."
+    ),
+    "Почти дубликаты (опечатки)": "Near duplicates (typos)",
+    "Значения похожи по триграммам — вероятна опечатка.": "The values are trigram-similar — a typo is likely.",
+    "Проверка ищет пары значений одного текстового столбца, у которых сходство триграмм выше порога из настроек — по умолчанию 60 %. Так находятся опечатки, которые точное сравнение не видит: «Масква» и «Москва», «ООО Ромашка» и «ООО Ромашко». Совпадения с разным регистром и пробелами по краям из сравнения исключены — для них есть отдельная проверка. Нужно расширение pg_trgm; если оно установлено, но не считает кириллицу словами (так бывает на Windows-серверах), берётся расстояние Левенштейна из fuzzystrmatch. Без обоих расширений проверка не выполняется. Проверка тяжёлая (соединение таблицы с самой собой), поэтому по умолчанию выключена.": (
+        "The check looks for pairs of values in the same text column whose trigram similarity is above the threshold from the settings — 60 % by default. This finds typos that an exact comparison cannot see: \"Масква\" and \"Москва\", \"ООО Ромашка\" and \"ООО Ромашко\". Matches that differ only by case and edge spaces are excluded from the comparison — a separate check covers them. Requires the pg_trgm extension; when it is installed but does not treat Cyrillic as words (which happens on Windows servers), the Levenshtein distance from fuzzystrmatch is used. Without either extension the check does not run. The check is heavy (it joins the table with itself), so it is switched off by default."
+    ),
+    "Посмотреть пары и исправить опечатку: SELECT * FROM ... a JOIN ... b ON similarity(lower(a.поле), lower(b.поле)) > 0.6.": (
+        "Review the pairs and fix the typo: SELECT * FROM ... a JOIN ... b ON similarity(lower(a.field), lower(b.field)) > 0.6."
+    ),
+    "Столбец-константа": "Constant column",
+    "Во всех строках столбца одно и то же значение.": "Every row of the column holds the same value.",
+    "Проверка ищет столбцы, где при наличии данных во всех строках стоит одно и то же значение: категория «не указано», давление по умолчанию, копия одного поля в другое. Обычно это признак сломанного источника или ошибочного преобразования при импорте; такой столбец не несёт смысла, но попадает в сводки и путает пользователя.": (
+        "The check looks for columns where, with data present, every row holds one and the same value: the category \"not specified\", a default pressure, a copy of one field into another. Usually this is a sign of a broken source or a wrong conversion on import; such a column carries no meaning yet gets into summaries and confuses the user."
+    ),
+    "Понять, почему значение одно, и заполнить поле настоящими данными или убрать его: SELECT поле, count(*) FROM ... GROUP BY 1.": (
+        "Find out why the value is one and fill the field with real data or drop it: SELECT field, count(*) FROM ... GROUP BY 1."
+    ),
+    "Нарушен порядок дат": "Date order is broken",
+    "Конец периода раньше начала.": "The end of the period is earlier than the start.",
+    "Проверка сравнивает пары столбцов с датами, заданные в окне «Пороги» («Пары дат: начало | конец»), и считает строки, где дата окончания раньше даты начала. Так выглядят опечатки в годах, перепутанные местами поля и импорт из двух источников с разными форматами дат. Пока пары не заданы, проверка не выполняется.": (
+        "The check compares pairs of date columns set in the Thresholds dialog (\"Date pairs: start | end\") and counts rows where the end date is earlier than the start date. This is how year typos look, swapped fields and an import from two sources with different date formats. While no pairs are set the check does not run."
+    ),
+    "Поменять даты местами или исправить ошибочную: SELECT * FROM ... WHERE конец < начало.": (
+        "Swap the dates or fix the wrong one: SELECT * FROM ... WHERE end < start."
+    ),
+    "Диапазоны числовых полей: колонка | мин | макс": "Numeric field ranges: column | min | max",
+    "Пары дат: начало | конец": "Date pairs: start | end",
+    "Порог сходства (триграммы), %": "Similarity threshold (trigrams), %",
+    "Диапазоны для проверки «Отрицательные и вне диапазона значения»: колонка, вертикальная черта, минимум, черта, максимум, например area|0|1000000. Любая граница может быть пустой — тогда она не проверяется. Колонки без диапазона проверяются на отрицательные значения; * задаёт диапазон для всех числовых столбцов.": (
+        "Ranges for the \"Negative and out-of-range values\" check: column, vertical bar, minimum, bar, maximum, for example area|0|1000000. Either bound may be empty — then it is not checked. Columns without a range are checked for negative values; * sets the range for all numeric columns."
+    ),
+    "Пары столбцов для проверки «Нарушен порядок дат»: в каждой строке сначала колонка с началом периода, потом вертикальная черта и колонка с концом, например date_start|date_end. Пока пары не заданы, проверка не выполняется.": (
+        "Column pairs for the \"Date order is broken\" check: in every line the period start column, then a vertical bar and the end column, for example date_start|date_end. While no pairs are set the check does not run."
+    ),
+    "Чем выше порог, тем строже поиск опечаток по сходству триграмм: при 60 % «Масква» ловится к «Москве», а «ООО Ромашка» к «ООО Ромашко». Проверка «Почти дубликаты (опечатки)», нужен pg_trgm. По умолчанию 60 %.": (
+        "The higher the threshold, the stricter the typo search by trigram similarity: at 60 % \"Масква\" is matched to \"Москва\" and \"ООО Ромашка\" to \"ООО Ромашко\". Check \"Near duplicates (typos)\", requires pg_trgm. 60 % by default."
+    ),
+    "UNLOGGED-таблица": "UNLOGGED table",
+    "Таблица создана как UNLOGGED — теряется при сбое сервера.": "The table is UNLOGGED — it is lost on a server crash.",
+    "Проверка ищет таблицы с pg_class.relpersistence = 'u'. В UNLOGGED-таблицу не пишется журнал WAL: вставка идёт быстрее, но при аварийном завершении сервера PostgreSQL очищает такую таблицу, а потоковая репликация её не переносит. Для рабочего слоя это потеря данных, поэтому UNLOGGED годятся только для временных копий и кэша.": (
+        "The check looks for tables with pg_class.relpersistence = 'u'. An UNLOGGED table does not write the WAL: inserts are faster, but after a server crash PostgreSQL truncates the table and streaming replication does not carry it. For a working layer this is data loss, so UNLOGGED is only good for temporary copies and caches."
+    ),
+    "Перевести в обычную таблицу: ALTER TABLE <схема>.<таблица> SET LOGGED — переписывает таблицу и блокирует запись на время операции.": (
+        "Convert it to an ordinary table: ALTER TABLE <schema>.<table> SET LOGGED — rewrites the table and blocks writes for the duration."
+    ),
+    "Неиспользуемые индексы": "Unused indexes",
+    "Индекс ни разу не использовался (idx_scan = 0).": "The index has never been used (idx_scan = 0).",
+    "Проверка смотрит в pg_stat_user_indexes: индекс с idx_scan = 0 с момента сброса статистики никем не читался. Каждая вставка, обновление и удаление поддерживает такой индекс, он занимает место и замедляет запись, а поиск его не использует. Индексы, поддерживающие ограничения PRIMARY KEY и UNIQUE, из проверки исключены. Если статистика сбрасывалась недавно (pg_stat_reset), ноль может быть временным — проверьте на периоде работы.": (
+        "The check reads pg_stat_user_indexes: an index with idx_scan = 0 since the statistics were reset has never been read. Every insert, update and delete maintains such an index, it takes space and slows writes down, while lookups do not use it. Indexes that back PRIMARY KEY and UNIQUE constraints are excluded. If the statistics were reset recently (pg_stat_reset), the zero may be temporary — check over a period of work."
+    ),
+    "Удалить индекс без блокировки: DROP INDEX CONCURRENTLY <схема>.<индекс>.": (
+        "Drop the index without locking: DROP INDEX CONCURRENTLY <schema>.<index>."
+    ),
+    "Дублирующиеся индексы": "Duplicate indexes",
+    "Два индекса построены на одинаковых столбцах.": "Two indexes are built on the same columns.",
+    "Проверка сравнивает pg_index: если у двух индексов одной таблицы совпадают столбцы (indkey) и классы операторов (indclass), это дубликаты. Планировщик использует только один из них, а место и нагрузку на запись платят оба. Обычно так остаётся после ручного CREATE INDEX по уже проиндексированному столбцу или после смены типа индекса.": (
+        "The check compares pg_index: when two indexes of one table have the same columns (indkey) and operator classes (indclass), they are duplicates. The planner uses only one of them, but both take space and pay the write cost. Usually this stays behind after a manual CREATE INDEX on an already indexed column or after an index type change."
+    ),
+    "Оставить один индекс, остальные удалить: DROP INDEX CONCURRENTLY <лишний>.": (
+        "Keep one index and drop the rest: DROP INDEX CONCURRENTLY <extra>."
+    ),
+    "Устаревший PostGIS": "Outdated PostGIS",
+    "Версия PostGIS ниже 3.4.": "The PostGIS version is below 3.4.",
+    "Проверка сверяет версию расширения из pg_extension.extversion с 3.4. Старые версии не получают исправлений ошибок и уязвимостей, а часть функций недоступна: ST_IsValidData, ST_CoverageInvalidEdges, ускоренные агрегации. Проверка показывается только для таблиц с геометрией; если PostGIS в базе не установлен, проблемой не считается.": (
+        "The check compares the extension version from pg_extension.extversion with 3.4. Old versions get no bug and security fixes, and part of the functions is unavailable: ST_IsValidData, ST_CoverageInvalidEdges, faster aggregates. The check is shown only for tables with geometry; when PostGIS is not installed in the database it is not treated as a problem."
+    ),
+    "Обновить расширение: ALTER EXTENSION postgis UPDATE TO '<версия>'.": (
+        "Update the extension: ALTER EXTENSION postgis UPDATE TO '<version>'."
+    ),
+    "Долгие транзакции": "Long transactions",
+    "Транзакция держит блокировку таблицы дольше порога.": "A transaction holds a lock on the table longer than the threshold.",
+    "Проверка связана pg_stat_activity и pg_locks: ищет транзакцию, у которой xact_start старше порога из настроек — по умолчанию 5 минут, — и которая держит блокировку этой таблицы. Долгая транзакция не даёт VACUUM очистить мёртвые строки, блокирует ALTER TABLE и правку слоя в QGIS, и таблица пухнет на глазах. Даже простаивающая транзакция (idle in transaction) держит блокировки до конца.": (
+        "The check joins pg_stat_activity and pg_locks: it looks for a transaction whose xact_start is older than the threshold from the settings — 5 minutes by default — and that holds a lock on this table. A long transaction keeps VACUUM from cleaning dead rows, blocks ALTER TABLE and editing the layer in QGIS, and the table bloats while it runs. Even an idle transaction (idle in transaction) holds its locks until it ends."
+    ),
+    "Найти и завершить сессию: SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid = <pid>, — или дождаться конца транзакции.": (
+        "Find the session and terminate it: SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid = <pid>, — or wait for the transaction to end."
+    ),
+    "Долгая транзакция, минут": "Long transaction, minutes",
+    "Если транзакция держит блокировку таблицы дольше этого числа минут, проверка «Долгие транзакции» отметит её: пока она идёт, VACUUM не может очистить мёртвые строки, а ALTER TABLE и правка слоя ждут. По умолчанию 5 минут.": (
+        "If a transaction holds a lock on the table for longer than this number of minutes, the \"Long transactions\" check flags it: while it runs, VACUUM cannot clean dead rows and ALTER TABLE and layer editing wait. 5 minutes by default."
+    ),
+    "Точки в (0, 0)": "Points at (0, 0)",
+    "Центр объекта лежит точно в нулевых координатах.": "The feature centre lies exactly at zero coordinates.",
+    "Проверка ищет объекты, у которых центроид ровно в точке (0, 0). Это Null Island — координаты-заглушка, которая появляется, когда геокодер не нашёл адрес или при импорте не заполнили координаты. Объект висит в Гвинейском заливе, а на карте его не видно: «Приблизить к слою» уводит камеру к нулю, отчёт показывает объект, которого нет на местности.": (
+        "The check looks for features whose centroid is exactly at (0, 0). This is Null Island — placeholder coordinates that appear when a geocoder found no address or coordinates were not filled on import. The feature hangs in the Gulf of Guinea and cannot be seen on the map: \"Zoom to layer\" moves the camera to zero and reports show a feature that does not exist on the ground."
+    ),
+    "Найти объекты на карте и исправить координаты вручную или перезалить из источника: SELECT * FROM ... WHERE ST_X(ST_Centroid(geom)) = 0 AND ST_Y(ST_Centroid(geom)) = 0.": (
+        "Find the features on the map and fix the coordinates by hand or reload from the source: SELECT * FROM ... WHERE ST_X(ST_Centroid(geom)) = 0 AND ST_Y(ST_Centroid(geom)) = 0."
+    ),
+    "Аномально большой объект": "Abnormally large feature",
+    "Площадь или длина объекта выше среднего более чем на три сигмы.": "The area or length is more than three sigma above average.",
+    "Для полигонального или линейного слоя считается средняя площадь (длина) и её стандартное отклонение, затем ищутся объекты больше среднего +3σ. Так выглядит объект, который по ошибке объединили с соседями, или единичный полигон, поглотивший весь район: слой тяжелеет, а карта и сводки по площади врут. Число сигм — порог из настроек, по умолчанию 3.": (
+        "For a polygon or line layer the mean area (length) and its standard deviation are calculated, then features larger than mean +3σ are searched for. This is how a feature merged with its neighbours by mistake looks, or a single polygon that swallowed a whole district: the layer gets heavy and the map and area summaries lie. The number of sigmas is the threshold from the settings, 3 by default."
+    ),
+    "Проверить крупные объекты на карте и разделить или обрезать их: ST_Subdivide(geom, <число вершин>) либо правка в редакторе QGIS.": (
+        "Review the large features on the map and split or clip them: ST_Subdivide(geom, <vertices>) or edit in the QGIS editor."
+    ),
+    "Полигон внутри полигона": "Polygon inside a polygon",
+    "Один полигон целиком лежит внутри другого полигона слоя.": "One polygon lies entirely inside another polygon of the layer.",
+    "Проверка ищет пары полигонов одного слоя, где меньший целиком помещается в большем (ST_Contains) и дыры в родителе нет. Обычно это ошибка слияния или наложения: внутри района остался дублирующий объект, площадь считается дважды, а подписи накладываются. Проверка тяжёлая — соединение таблицы с самой собой, поэтому по умолчанию выключена.": (
+        "The check looks for pairs of polygons of one layer where the smaller one fits entirely inside the larger one (ST_Contains) and there is no hole in the parent. Usually this is a merge or overlay error: a duplicate feature stayed inside a district, the area is counted twice and labels overlap. The check is heavy — it joins the table with itself — so it is switched off by default."
+    ),
+    "Найти пары запросом SELECT a.id, b.id FROM ... a JOIN ... b ON a.geom && b.geom AND ST_Contains(a.geom, b.geom) и удалить лишний внутренний объект или вырезать его дырой в родителе.": (
+        "Find the pairs with SELECT a.id, b.id FROM ... a JOIN ... b ON a.geom && b.geom AND ST_Contains(a.geom, b.geom) and delete the extra inner feature or cut it out as a hole in the parent."
+    ),
+    "Пространственные выбросы": "Spatial outliers",
+    "Объект находится далеко от основной массы слоя.": "The feature is far away from the bulk of the layer.",
+    "Проверка находит центроид всего слоя (ST_Centroid(ST_Collect)), считает расстояние от него до каждого объекта и помечает объекты дальше среднего расстояния +3σ. Так ловятся единичные объекты с битыми координатами: перепутанные оси, лишний ноль в разряде, чужой район. «Показать все объекты» из-за такого объекта показывает всю карту, а фильтры по рамке читают лишние строки.": (
+        "The check finds the centroid of the whole layer (ST_Centroid(ST_Collect)), measures the distance from it to every feature and flags features further than the mean distance +3σ. This catches single features with broken coordinates: swapped axes, an extra zero in a digit, a wrong district. Because of such a feature \"Show all features\" shows the whole map and bounding box filters read extra rows."
+    ),
+    "Проверить найденные объекты на карте и исправить координаты: SELECT * FROM ... ORDER BY ST_Distance(ST_Centroid(geom), (SELECT ST_Centroid(ST_Collect(geom)) FROM ...)) DESC LIMIT 50.": (
+        "Review the found features on the map and fix the coordinates: SELECT * FROM ... ORDER BY ST_Distance(ST_Centroid(geom), (SELECT ST_Centroid(ST_Collect(geom)) FROM ...)) DESC LIMIT 50."
+    ),
+    "Висячие концы линий": "Dangling line ends",
+    "Конец линии ни с одной другой линией не соединён.": "An end of the line is not connected to any other line.",
+    "Проверка ищет линии, у которых начало или конец не пересекается ни с одной другой линией слоя (ST_StartPoint / ST_EndPoint и NOT EXISTS по ST_Intersects). Так выглядят разорванные дороги, реки и сети после обрезки или склейки: маршрутизация не проходит через разрыв, а анализ сети разбивает слой на куски. Проверка только для LINESTRING и тяжёлая (каждая линия сверяется со слоем), поэтому по умолчанию выключена.": (
+        "The check looks for lines whose start or end does not intersect any other line of the layer (ST_StartPoint / ST_EndPoint with NOT EXISTS over ST_Intersects). This is how broken roads, rivers and networks look after clipping or merging: routing does not pass through the gap and network analysis splits the layer into pieces. The check covers LINESTRING only and is heavy (every line is compared with the layer), so it is switched off by default."
+    ),
+    "Найти концы и сшить линии: ST_Snap(a.geom, b.geom, <допуск>) или продлить линию до соседней в редакторе QGIS.": (
+        "Find the ends and stitch the lines: ST_Snap(a.geom, b.geom, <tolerance>) or extend the line to its neighbour in the QGIS editor."
+    ),
+    "Пересечения линий вне узлов": "Line crossings outside nodes",
+    "Линии пересекаются без общей узловой точки.": "Lines cross without a shared node point.",
+    "Проверка ищет пары линий одного слоя, которые пересекаются (ST_Crosses), но не имеют общей вершины в месте пересечения: граф получается разорванным. Так выглядят дороги и сети, нарисованные разными людьми или импортированные из разных источников: на карте перекрёсток есть, а для маршрутизации его нет. Проверка тяжёлая (соединение таблицы с самой собой), по умолчанию выключена.": (
+        "The check looks for pairs of lines of one layer that cross (ST_Crosses) but share no vertex at the crossing point: the graph comes out broken. This is how roads and networks drawn by different people or imported from different sources look: the crossing exists on the map but not for routing. The check is heavy (it joins the table with itself) and is switched off by default."
+    ),
+    "Найти пары запросом SELECT a.id, b.id FROM ... a JOIN ... b ON a.geom && b.geom AND ST_Crosses(a.geom, b.geom) и разрезать линии в точке пересечения (ST_Node или ST_Split).": (
+        "Find the pairs with SELECT a.id, b.id FROM ... a JOIN ... b ON a.geom && b.geom AND ST_Crosses(a.geom, b.geom) and split the lines at the crossing point (ST_Node or ST_Split)."
+    ),
+    "Щели в покрытии": "Gaps in the coverage",
+    "Дыра полигона не покрыта ни одним соседним полигоном.": "A hole of a polygon is not covered by any neighbouring polygon.",
+    "Проверка разбирает внутренние кольца полигонов (ST_DumpRings) и ищет дыры, которые не покрывает ни один другой полигон слоя. В корректном покрытии дыра — это соседний объект или вырез, но если не покрыта — на месте дыры щель: площадь потеряна, объект на карте выглядит дырявым, а наложение с соседями даёт разрывы. Проверка тяжёлая, по умолчанию выключена.": (
+        "The check dumps the interior rings of polygons (ST_DumpRings) and looks for holes that no other polygon of the layer covers. In a proper coverage a hole is a neighbouring feature or a cut-out, but when it is not covered the hole is a gap: the area is lost, the feature looks perforated on the map and overlaying it with neighbours leaves gaps. The check is heavy and is switched off by default."
+    ),
+    "Залить дыру (ST_MakePolygon(ST_ExteriorRing(geom))) или нарезать покрытие заново: ST_Union соседей с последующим ST_Difference.": (
+        "Fill the hole (ST_MakePolygon(ST_ExteriorRing(geom))) or rebuild the coverage: ST_Union of the neighbours followed by ST_Difference."
+    ),
+    "Плоская 3D-геометрия": "Flat 3D geometry",
+    "Z есть, но у всех вершин одинаковый — объём нулевой.": "Z is present but the same on every vertex — zero volume.",
+    "Проверка ищет объекты с координатой Z (ST_Zmflag 2 или 3), у которых минимальная и максимальная высота совпадают: ST_ZMin = ST_ZMax. Формально геометрия 3D, но объёма у неё нет: модель плоская, объёмные операции и расчёт TIN дают ноль, а часть хранилищ и форматов считает такую геометрию 2D.": (
+        "The check looks for features with a Z coordinate (ST_Zmflag 2 or 3) whose minimum and maximum heights match: ST_ZMin = ST_ZMax. Formally the geometry is 3D, but it has no volume: a flat model, volume operations and TIN calculations return zero, and part of storages and formats treat such a geometry as 2D."
+    ),
+    "Убрать пустую размерность или заполнить высоты: UPDATE ... SET geom = ST_Force2D(geom) — либо задать реальные значения Z.": (
+        "Drop the empty dimension or fill the heights: UPDATE ... SET geom = ST_Force2D(geom) — or set real Z values."
+    ),
+    "Много дыр в полигоне": "Many holes in a polygon",
+    "Число внутренних колец полигона выше порога из настроек.": "The number of interior rings is above the threshold from the settings.",
+    "Сравнивается ST_NumInteriorRings с порогом из настроек — по умолчанию 10. Полигон с десятками дыр обычно получился после неаккуратного наложения или разности: объект рисуется медленно, объём топологии растёт, а найти настоящую дыру среди десятков мелких невозможно.": (
+        "ST_NumInteriorRings is compared with the threshold from the settings — 10 by default. A polygon with dozens of holes usually comes from a careless overlay or difference: the feature draws slowly, topology size grows and finding the real hole among dozens of small ones becomes impossible."
+    ),
+    "Проверить дыры и удалить лишние: ST_SimplifyPreserveTopology(geom, <допуск>) или пересборка объекта в редакторе QGIS.": (
+        "Review the holes and remove the extra ones: ST_SimplifyPreserveTopology(geom, <tolerance>) or rebuild the feature in the QGIS editor."
+    ),
+    "Порог выбросов, сигм": "Outlier threshold, sigma",
+    "Максимум дыр в полигоне": "Maximum holes in a polygon",
+    "Сколько стандартных отклонений от среднего считается выбросом: больше порога — объект помечается. Используется проверками «Аномально большой объект» (по площади или длине) и «Пространственные выбросы» (по расстоянию от центроида слоя). По умолчанию 3.": "How many standard deviations from the mean count as an outlier: above the threshold the feature is flagged. Used by the \"Abnormally large feature\" check (area or length) and the \"Spatial outliers\" check (distance from the layer centroid). 3 by default.",
+    "Полигон с числом внутренних колец больше этого значения считается проблемным: объект рисуется медленно, а найти среди десятков дыр настоящую невозможно. Проверка «Много дыр в полигоне». По умолчанию 10.": "A polygon with more interior rings than this value counts as a problem: the feature draws slowly and finding the real hole among dozens is impossible. Check \"Many holes in a polygon\". 10 by default.",
     "Кириллица вперемешку с латиницей": "Cyrillic mixed with Latin",
     "В значении одновременно есть русские и латинские буквы.": (
         "The value contains both Russian and Latin letters at the same time."
@@ -1126,8 +1365,8 @@ EN_TRANSLATIONS = {
         "of a column name sets the pattern for all text columns. While no "
         "patterns are set the check does not run."
     ),
-    "Пороги применяются к проверкам «Слишком много вершин», «Микрообъекты», «Микролинии», «Слишком много частей», «Разнесённые мультигеометрии», «Очень крупная геометрия», «Устаревшая статистика таблицы», «Почти дубли геометрий», «Сливеры (узкие щели)» и «Раздувание таблицы».": (
-        "The thresholds apply to the checks \"Too many vertices\", \"Tiny polygons\", \"Tiny lines\", \"Too many parts\", \"Scattered multi-geometries\", \"Very large geometry\", \"Stale table statistics\", \"Near-duplicate geometries\", \"Slivers (narrow gaps)\" and \"Table bloat\"."
+    "Пороги и списки применяются к проверкам «Слишком много вершин», «Микрообъекты», «Микролинии», «Слишком много частей», «Разнесённые мультигеометрии», «Очень крупная геометрия», «Устаревшая статистика таблицы», «Почти дубли геометрий», «Сливеры (узкие щели)», «Раздувание таблицы», «Аномально большой объект», «Пространственные выбросы», «Много дыр в полигоне», «Отрицательные и вне диапазона значения», «Почти дубликаты (опечатки)», «Нарушен порядок дат», «Долгие транзакции», «Значения вне справочника НСИ» и «Значения не по шаблону».": (
+        "The thresholds and lists apply to the checks \"Too many vertices\", \"Tiny polygons\", \"Tiny lines\", \"Too many parts\", \"Scattered multi-geometries\", \"Very large geometry\", \"Stale table statistics\", \"Near-duplicate geometries\", \"Slivers (narrow gaps)\", \"Table bloat\", \"Abnormally large feature\", \"Spatial outliers\", \"Many holes in a polygon\", \"Negative and out-of-range values\", \"Near duplicates (typos)\", \"Date order is broken\", \"Long transactions\", \"Values outside the reference list\" and \"Values that break the pattern\"."
     ),
 
     "Загрузить в текущий проект и показать на карте": (

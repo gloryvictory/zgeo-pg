@@ -47,10 +47,11 @@ from .catalog import (
     fetch_crs_auth,
     fetch_spatial_index,
     fetch_spatial_tables,
+    fetch_tables,
 )
 from . import check_history
 from .charts import BarChart, LineChart
-from .check_history import KIND_ATTRIBUTE, KIND_SPATIAL
+from .check_history import KIND_ATTRIBUTE, KIND_POSTGRES, KIND_SPATIAL
 from .connection import (
     PGConnection,
     close_connection,
@@ -74,6 +75,7 @@ from .nsi import (
 )
 from .quality import (
     ATTRIBUTE_CHECKS,
+    POSTGRES_CHECKS,
     build_filter,
     row_key,
     THRESHOLD_DEFAULTS,
@@ -81,10 +83,14 @@ from .quality import (
     AttributeTask,
     QualityTask,
     check_by_key,
+    load_date_pairs,
     load_field_patterns,
+    load_field_ranges,
     load_reference_values,
     load_thresholds,
+    save_date_pairs,
     save_field_patterns,
+    save_field_ranges,
     save_reference_values,
     save_thresholds,
 )
@@ -140,6 +146,12 @@ class ThresholdsDialog(QDialog):
         ("max_bytes", "Максимум размера геометрии, байт", 1024, 1000000000),
         ("stale_days", "Устаревание статистики, дней", 1, 3650),
         ("dead_tuple_ratio", "Доля мёртвых строк, %", 1, 100),
+        ("vacuum_days", "Давность вакуума, дней", 1, 3650),
+        ("index_bloat_ratio", "Размер индексов от данных, %", 1, 10000),
+        ("similarity_percent", "Порог сходства (триграммы), %", 1, 100),
+        ("long_tx_minutes", "Долгая транзакция, минут", 1, 1440),
+        ("outlier_sigma", "Порог выбросов, сигм", 1, 10),
+        ("max_holes", "Максимум дыр в полигоне", 0, 1000),
     )
 
     # Подсказки к полям: что это за число, в каких единицах и какая проверка
@@ -226,6 +238,43 @@ class ThresholdsDialog(QDialog):
             "занимает лишнее место и читается медленнее. Проверка «Раздувание "
             "таблицы». По умолчанию 20 %."
         ),
+        "vacuum_days": (
+            "Если в таблице есть мёртвые строки и вакуума не было дольше этого "
+            "числа дней, проверка «Autovacuum отключён или не работал» отметит "
+            "таблицу. По умолчанию 7 дней."
+        ),
+        "index_bloat_ratio": (
+            "Индекс, размер которого больше этого процента от объёма данных "
+            "таблицы, считается раздутым: свободное место от UPDATE и DELETE "
+            "не возвращается, и поиск читает пустые страницы. Таблицы меньше "
+            "1 МБ не проверяются — на них индекс всегда больше данных. "
+            "Проверка «Раздутые индексы». По умолчанию 100 %."
+        ),
+        "similarity_percent": (
+            "Чем выше порог, тем строже поиск опечаток по сходству триграмм: "
+            "при 60 % «Масква» ловится к «Москве», а «ООО Ромашка» к «ООО "
+            "Ромашко». Проверка «Почти дубликаты (опечатки)», нужен pg_trgm. "
+            "По умолчанию 60 %."
+        ),
+        "long_tx_minutes": (
+            "Если транзакция держит блокировку таблицы дольше этого числа "
+            "минут, проверка «Долгие транзакции» отметит её: пока она идёт, "
+            "VACUUM не может очистить мёртвые строки, а ALTER TABLE и правка "
+            "слоя ждут. По умолчанию 5 минут."
+        ),
+        "outlier_sigma": (
+            "Сколько стандартных отклонений от среднего считается выбросом: "
+            "больше порога — объект помечается. Используется проверками "
+            "«Аномально большой объект» (по площади или длине) и "
+            "«Пространственные выбросы» (по расстоянию от центроида слоя). "
+            "По умолчанию 3."
+        ),
+        "max_holes": (
+            "Полигон с числом внутренних колец больше этого значения "
+            "считается проблемным: объект рисуется медленно, а найти среди "
+            "десятков дыр настоящую невозможно. Проверка «Много дыр в "
+            "полигоне». По умолчанию 10."
+        ),
     }
 
     def __init__(self, parent) -> None:
@@ -238,6 +287,11 @@ class ThresholdsDialog(QDialog):
         # Подсказки перерисовываются вместе с подписями при смене языка.
         self._tips: List[Tuple[object, str]] = []
         values = load_thresholds()
+        # Параметров стало много: списки и редакторы уходят в прокрутку, чтобы
+        # окно помещалось на экране ноутбука.
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
         form = QVBoxLayout()
         for name, label, minimum, maximum in self.FIELDS:
             row = QHBoxLayout()
@@ -257,7 +311,7 @@ class ThresholdsDialog(QDialog):
             row.addWidget(caption)
             row.addWidget(spin, 1)
             form.addLayout(row)
-        layout.addLayout(form)
+        content_layout.addLayout(form)
 
         # Нечисловые настройки проверок: справочник НСИ и шаблоны полей.
         self._text_labels: List[Tuple[QLabel, str]] = []
@@ -287,6 +341,36 @@ class ThresholdsDialog(QDialog):
                 "текстовых столбцов. Пока шаблоны не заданы, проверка не "
                 "выполняется.",
             ),
+            (
+                "ranges",
+                "Диапазоны числовых полей: колонка | мин | макс",
+                "\n".join(
+                    "{}|{}|{}".format(
+                        name,
+                        "" if limits[0] is None else limits[0],
+                        "" if limits[1] is None else limits[1],
+                    )
+                    for name, limits in load_field_ranges().items()
+                ),
+                "Диапазоны для проверки «Отрицательные и вне диапазона "
+                "значения»: колонка, вертикальная черта, минимум, черта, "
+                "максимум, например area|0|1000000. Любая граница может "
+                "быть пустой — тогда она не проверяется. Колонки без "
+                "диапазона проверяются на отрицательные значения; * задаёт "
+                "диапазон для всех числовых столбцов.",
+            ),
+            (
+                "datepairs",
+                "Пары дат: начало | конец",
+                "\n".join(
+                    "{}|{}".format(start, end)
+                    for start, end in load_date_pairs()
+                ),
+                "Пары столбцов для проверки «Нарушен порядок дат»: в каждой "
+                "строке сначала колонка с началом периода, потом вертикальная "
+                "черта и колонка с концом, например date_start|date_end. "
+                "Пока пары не заданы, проверка не выполняется.",
+            ),
         ):
             caption = QLabel(label)
             caption.setWordWrap(True)
@@ -299,8 +383,16 @@ class ThresholdsDialog(QDialog):
             self._tips.append((editor, hint))
             self._tips.append((caption, hint))
             self._editors[name] = editor
-            layout.addWidget(caption)
-            layout.addWidget(editor)
+            content_layout.addWidget(caption)
+            content_layout.addWidget(editor)
+        content_layout.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(content)
+        scroll.setMinimumHeight(380)
+        layout.addWidget(scroll, 1)
 
         self._hint = QLabel()
         self._hint.setWordWrap(True)
@@ -328,11 +420,16 @@ class ThresholdsDialog(QDialog):
         self._cancel_button.setText(tr("Отмена"))
         self._hint.setText(
             tr(
-                "Пороги применяются к проверкам «Слишком много вершин», "
-                "«Микрообъекты», «Микролинии», «Слишком много частей», "
+                "Пороги и списки применяются к проверкам «Слишком много "
+                "вершин», «Микрообъекты», «Микролинии», «Слишком много частей», "
                 "«Разнесённые мультигеометрии», «Очень крупная геометрия», "
                 "«Устаревшая статистика таблицы», «Почти дубли геометрий», "
-                "«Сливеры (узкие щели)» и «Раздувание таблицы»."
+                "«Сливеры (узкие щели)», «Раздувание таблицы», «Аномально "
+                "большой объект», «Пространственные выбросы», «Много дыр в "
+                "полигоне», «Отрицательные и вне диапазона значения», «Почти "
+                "дубликаты (опечатки)», «Нарушен порядок дат», «Долгие "
+                "транзакции», «Значения вне справочника НСИ» и «Значения не по "
+                "шаблону»."
             )
         )
 
@@ -340,6 +437,8 @@ class ThresholdsDialog(QDialog):
         save_thresholds({name: spin.value() for name, spin in self._spins.items()})
         save_reference_values(self._editors["reference"].toPlainText())
         save_field_patterns(self._editors["patterns"].toPlainText())
+        save_field_ranges(self._editors["ranges"].toPlainText())
+        save_date_pairs(self._editors["datepairs"].toPlainText())
         self.accept()
 
 
@@ -463,12 +562,26 @@ def show_duplicate_details(parent, table_name: str, details) -> None:
 class QualityTabPage(QWidget):
     """Вкладка проверок качества: галочки, описания, результаты и экспорт."""
 
-    def __init__(self, host, checks, task_class, title_source: str, prefix: str) -> None:
+    def __init__(
+        self,
+        host,
+        checks,
+        task_class,
+        title_source: str,
+        prefix: str,
+        kind: str = KIND_SPATIAL,
+        all_tables: bool = False,
+    ) -> None:
         super().__init__()
         self._host = host
+        # Техническим проверкам PostgreSQL нужен весь список таблиц, не только
+        # пространственные слои: на базе без PostGIS он иначе пуст.
+        self._all_tables = all_tables
+        self._run_tables: List[SpatialTable] = []
         self._checks = list(checks)
         self._task_class = task_class
         self._prefix = prefix
+        self.kind = kind
         self.title_source = title_source
         self._task = None
         self._boxes: Dict[str, QCheckBox] = {}
@@ -606,9 +719,12 @@ class QualityTabPage(QWidget):
         self.export_button.clicked.connect(self._on_export)
         self.export_button.setEnabled(False)
         buttons.addWidget(self.export_button)
-        # Пороги есть только у проверок пространственных данных.
+        # Пороги нужны проверкам данных и проверкам PostgreSQL.
         self._thresholds_button = None
-        if any(getattr(check, "sql", None) for check in self._checks):
+        if any(
+            getattr(check, "sql", None) or getattr(check, "catalog_sql", None)
+            for check in self._checks
+        ):
             self._thresholds_button = QPushButton()
             self._thresholds_button.clicked.connect(self._edit_thresholds)
             buttons.addWidget(self._thresholds_button)
@@ -712,6 +828,16 @@ class QualityTabPage(QWidget):
     def _selected_checks(self) -> List:
         return [check for check in self._checks if self._boxes[check.key].isChecked()]
 
+    def _tables_for_run(self) -> List[SpatialTable]:
+        """Список таблиц для прогона: слои панели или все таблицы соединения."""
+
+        if not self._all_tables:
+            return list(self._host._tables)
+        try:
+            return fetch_tables(self._host._db)
+        except Exception:  # noqa: BLE001
+            return []
+
     def _run(self) -> None:
         """Запустить выбранные проверки в фоновом потоке."""
 
@@ -721,7 +847,8 @@ class QualityTabPage(QWidget):
                 self, "ZGeo-PG", tr("Сначала подключитесь к базе данных")
             )
             return
-        if not host._tables:
+        tables = self._tables_for_run()
+        if not tables:
             QMessageBox.information(
                 self, "ZGeo-PG", tr("Список таблиц пуст — нажмите «Обновить»")
             )
@@ -733,8 +860,9 @@ class QualityTabPage(QWidget):
             )
             return
         self.stop()
-        if not host.begin_progress(len(checks) * len(host._tables), self):
+        if not host.begin_progress(len(checks) * len(tables), self):
             return
+        self._run_tables = tables
 
         self._columns = [check.key for check in checks]
         self._problems = 0
@@ -743,18 +871,18 @@ class QualityTabPage(QWidget):
         # Микросекунды в метке: два прогона подряд в одну секунду иначе
         # слились бы в один на графике динамики.
         self._run_id = "{}-{}".format(
-            "spatial" if self._spatial else "attribute",
+            self.kind,
             datetime.datetime.now().strftime("%Y%m%d%H%M%S%f"),
         )
         self._build_table(checks)
 
         try:
             self._task = self._task_class(
-                host._conn, list(host._tables), checks, self, load_thresholds()
+                host._conn, list(tables), checks, self, load_thresholds()
             )
         except TypeError:
             # Атрибутные проверки не используют пороги.
-            self._task = self._task_class(host._conn, list(host._tables), checks, self)
+            self._task = self._task_class(host._conn, list(tables), checks, self)
         self._task.check_started.connect(self._on_check_started)
         self._task.check_done.connect(self._on_check_done)
         if hasattr(self._task, "check_details"):
@@ -801,10 +929,11 @@ class QualityTabPage(QWidget):
         self.table.clear()
         self.table.setColumnCount(len(headers))
         self.table.setHorizontalHeaderLabels(headers)
-        self.table.setRowCount(len(self._host._tables))
+        run_tables = self._run_tables or list(self._host._tables)
+        self.table.setRowCount(len(run_tables))
         self._row_of = {}
         self._table_of = {}
-        for row, table in enumerate(self._host._tables):
+        for row, table in enumerate(run_tables):
             # Ключ включает столбец геометрии: у таблицы их может быть
             # несколько, и тогда схема с именем совпадают.
             self._row_of[row_key(table)] = row
@@ -1033,7 +1162,8 @@ class QualityTabPage(QWidget):
         """Результаты прогона для истории: схема, таблица, ключ, название, N, ошибка."""
 
         rows: List[Tuple[str, str, str, str, object, str]] = []
-        tables = {row_key(table): table for table in self._host._tables}
+        run_tables = self._run_tables or list(self._host._tables)
+        tables = {row_key(table): table for table in run_tables}
         for table_name, results in self._results.items():
             table = tables.get(table_name)
             if table is None:
@@ -1768,6 +1898,16 @@ class ZGeoPgPanel(QDockWidget):
             AttributeTask,
             "Качество атрибутивных данных",
             "zgeo-pg_attributes",
+            KIND_ATTRIBUTE,
+        )
+        # Технические проверки самой базы: индексы, последовательности, vacuum.
+        self._add_quality_page(
+            POSTGRES_CHECKS,
+            QualityTask,
+            "Postgres",
+            "zgeo-pg_postgres",
+            KIND_POSTGRES,
+            all_tables=True,
         )
         self._retranslate()
         self._restore_connections()
@@ -1948,6 +2088,7 @@ class ZGeoPgPanel(QDockWidget):
         self._stats_kind_combo = QComboBox()
         self._stats_kind_combo.addItem(tr("Пространственные данные"), KIND_SPATIAL)
         self._stats_kind_combo.addItem(tr("Атрибутивные данные"), KIND_ATTRIBUTE)
+        self._stats_kind_combo.addItem(tr("Проверки PostgreSQL"), KIND_POSTGRES)
         controls.addWidget(self._stats_kind_combo)
 
         self._stats_check_label = QLabel()
@@ -2014,10 +2155,20 @@ class ZGeoPgPanel(QDockWidget):
 
         return self._conn
 
-    def _add_quality_page(self, checks, task_class, title_source: str, prefix: str) -> None:
+    def _add_quality_page(
+        self,
+        checks,
+        task_class,
+        title_source: str,
+        prefix: str,
+        kind: str = KIND_SPATIAL,
+        all_tables: bool = False,
+    ) -> None:
         """Добавить вкладку проверок качества с полным набором средств."""
 
-        page = QualityTabPage(self, checks, task_class, title_source, prefix)
+        page = QualityTabPage(
+            self, checks, task_class, title_source, prefix, kind, all_tables
+        )
         self._quality_pages.append(page)
         self._tabs.addTab(page, tr(title_source))
         page.retranslate()
@@ -2200,7 +2351,11 @@ class ZGeoPgPanel(QDockWidget):
                 ]
             )
             for index, source in enumerate(
-                (tr("Пространственные данные"), tr("Атрибутивные данные"))
+                (
+                    tr("Пространственные данные"),
+                    tr("Атрибутивные данные"),
+                    tr("Проверки PostgreSQL"),
+                )
             ):
                 self._stats_kind_combo.setItemText(index, source)
             self._fill_history_checks()
@@ -2863,7 +3018,7 @@ class ZGeoPgPanel(QDockWidget):
         if not rows:
             return
         connection_name = self._conn.name if self._conn is not None else ""
-        kind = KIND_SPATIAL if page is self._quality_pages[0] else KIND_ATTRIBUTE
+        kind = getattr(page, "kind", KIND_SPATIAL)
         if not run_id:
             run_id = page.run_id() if hasattr(page, "run_id") else ""
         if not run_id:

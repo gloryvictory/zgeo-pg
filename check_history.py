@@ -22,13 +22,16 @@ BUSY_TIMEOUT = 5000
 
 KIND_SPATIAL = "spatial"
 KIND_ATTRIBUTE = "attribute"
+KIND_POSTGRES = "postgres"
 
 SPATIAL_TABLE = "spatial_checks"
 ATTRIBUTE_TABLE = "attribute_checks"
+POSTGRES_TABLE = "postgres_checks"
 
 TABLE_OF = {
     KIND_SPATIAL: SPATIAL_TABLE,
     KIND_ATTRIBUTE: ATTRIBUTE_TABLE,
+    KIND_POSTGRES: POSTGRES_TABLE,
 }
 
 COLUMNS = (
@@ -63,9 +66,16 @@ ATTRIBUTE_INSERT_SQL = (
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
+POSTGRES_INSERT_SQL = (
+    'INSERT INTO "postgres_checks" ("run_id", "connection", "schema", '
+    '"table_name", "check_key", "check_title", "problems", "error") '
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
 INSERT_SQL = {
     KIND_SPATIAL: SPATIAL_INSERT_SQL,
     KIND_ATTRIBUTE: ATTRIBUTE_INSERT_SQL,
+    KIND_POSTGRES: POSTGRES_INSERT_SQL,
 }
 
 
@@ -131,10 +141,15 @@ def _ensure_schema(db) -> bool:
         'CREATE TABLE IF NOT EXISTS "{table}" ({columns})'.format(
             table=ATTRIBUTE_TABLE, columns=COLUMNS
         ),
+        'CREATE TABLE IF NOT EXISTS "{table}" ({columns})'.format(
+            table=POSTGRES_TABLE, columns=COLUMNS
+        ),
         'CREATE INDEX IF NOT EXISTS "{table}_check_idx" '
         'ON "{table}" ("check_key", "id")'.format(table=SPATIAL_TABLE),
         'CREATE INDEX IF NOT EXISTS "{table}_check_idx" '
         'ON "{table}" ("check_key", "id")'.format(table=ATTRIBUTE_TABLE),
+        'CREATE INDEX IF NOT EXISTS "{table}_check_idx" '
+        'ON "{table}" ("check_key", "id")'.format(table=POSTGRES_TABLE),
     )
     for statement in statements:
         query = QSqlQuery(db)
@@ -152,7 +167,7 @@ def record_run(
     """Сохранить результаты прогона проверок.
 
     Args:
-        kind: ``spatial`` или ``attribute``.
+        kind: ``spatial``, ``attribute`` или ``postgres``.
         run_id: метка прогона, одна на все строки одного запуска.
         connection_name: имя соединения, по которому шли проверки.
         rows: (схема, таблица, ключ проверки, название, число проблем, ошибка).

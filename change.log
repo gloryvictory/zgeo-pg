@@ -3,6 +3,147 @@
 All notable changes to the ZGeo-PG QGIS plugin are documented in this file.
 Entries are written in English, newest first, and match the version in `metadata.txt`.
 
+## [0.59.0] - 2026-12-22
+
+### Added
+
+- Spatial check "Points at (0, 0)": `ST_X(ST_Centroid(geom)) = 0 AND
+  ST_Y(ST_Centroid(geom)) = 0` — Null Island placeholders left by a failed
+  geocoder or an import without coordinates.
+- Spatial check "Abnormally large feature": area or length above mean + 3σ of
+  the layer (polygons by area, lines by length).
+- Spatial check "Polygon inside a polygon": self-join on `ST_Contains` with a
+  larger area, off by default.
+- Spatial check "Spatial outliers": distance from the layer centroid
+  (`ST_Centroid(ST_Collect(geom))`) above mean + 3σ.
+- Spatial check "Dangling line ends": a line end that does not intersect any
+  other line (`ST_StartPoint` / `ST_EndPoint` with `NOT EXISTS` over
+  `ST_Intersects`), LINESTRING only, off by default.
+- Spatial check "Line crossings outside nodes": pairs with `ST_Crosses` that
+  share no node, off by default.
+- Spatial check "Gaps in the coverage": interior rings (`ST_DumpRings`) not
+  covered by any other polygon of the layer, off by default.
+- Spatial check "Flat 3D geometry": `ST_Zmflag` is 2 or 3 but
+  `ST_ZMin = ST_ZMax`, so the geometry has no volume.
+- Spatial check "Many holes in a polygon": `ST_NumInteriorRings` above the
+  threshold.
+- Two thresholds with tooltips: "Outlier threshold, sigma" (3) and "Maximum
+  holes in a polygon" (10).
+- English translations for the nine checks and both thresholds.
+
+### Fixed
+
+- Map selection filters of self-join checks referenced the geometry column
+  unqualified inside `EXISTS (SELECT 1 FROM ... b ...)`, so the column resolved
+  to the inner table `b` and the filter matched nothing or the wrong rows.
+  The outer row is now referenced as `{table}.{geom_col}` in the new checks and
+  in "Overlaps between polygons", "Near-duplicate geometries" and "Slivers" —
+  the right-click "load and select problem features" now selects the real
+  problem rows.
+
+### Changed
+
+- The spatial quality tab now has 47 checks, 40 of them enabled by default.
+
+## [0.58.0] - 2026-12-21
+
+### Added
+
+- Postgres check "UNLOGGED table": `pg_class.relpersistence = 'u'` — such a
+  table is truncated after a server crash and is not replicated.
+- Postgres check "Unused indexes": `pg_stat_user_indexes.idx_scan = 0` for
+  indexes that do not back a PRIMARY KEY or UNIQUE constraint.
+- Postgres check "Duplicate indexes": two indexes on the same table with equal
+  `indkey` and `indclass`.
+- Postgres check "Outdated PostGIS": `pg_extension.extversion` below 3.4,
+  reported only for tables that have a geometry or geography column.
+- Postgres check "Long transactions": `pg_stat_activity` joined with
+  `pg_locks`, flags a transaction older than the new threshold that holds a lock
+  on the table. The threshold "Long transaction, minutes" defaults to 5 and is
+  set in the Thresholds dialog.
+- English translations for the five checks, the new threshold and its tooltip.
+
+### Changed
+
+- The "No primary key" check moved from the spatial tab to the Postgres tab: it
+  is a catalog check that does not need geometry, so it now covers every table
+  of the connection. The spatial tab has 38 checks, the Postgres tab 11.
+
+## [0.57.0] - 2026-12-21
+
+### Added
+
+- Attribute check "Completely empty column": reports a column where every value
+  is NULL (`count(col) = 0`), counted per column on the attribute tab.
+- Attribute check "Negative and out-of-range values": numeric columns are
+  checked for values below zero; when a range is set for a column in the
+  Thresholds dialog ("Numeric field ranges: column | min | max"), its bounds are
+  used instead of zero. `*` sets the range for all numeric columns.
+- Attribute check "Invisible characters": `col ~ E'[\u200B\uFEFF\u00AD]'` —
+  zero-width space, byte order mark and soft hyphen, which the control
+  character check does not catch.
+- Attribute check "Near duplicates (typos)": pairs in the same text column with
+  trigram similarity above the threshold (60 % by default), e.g. "Масква" vs
+  "Москва" or "ООО Ромашка" vs "ООО Ромашко". Off by default; needs `pg_trgm`.
+  When `pg_trgm` is installed but does not treat Cyrillic as words (Windows
+  servers), the Levenshtein distance from `fuzzystrmatch` is used instead; with
+  neither extension the check is skipped.
+- Attribute check "Constant column": flags columns where every row holds the
+  same value (`count(DISTINCT col) = 1`).
+- Attribute check "Date order is broken": compares date column pairs from the
+  Thresholds dialog ("Date pairs: start | end") and counts rows where the end
+  date is earlier than the start.
+- Three settings in the Thresholds dialog: "Similarity threshold (trigrams), %",
+  a list of numeric ranges and a list of date pairs; the dialog content is now
+  scrollable to fit more than twenty settings on a laptop screen.
+- English translations for the six checks, the new dialog fields and their
+  tooltips; the bottom hint now lists all checks that read the settings.
+
+### Changed
+
+- The attribute quality tab now has 25 checks, 24 of them enabled by default:
+  the near-duplicate check stays off.
+
+## [0.56.1] - 2026-12-21
+
+### Fixed
+
+- The "Check" button on the "Postgres" tab did nothing on a database without
+  PostGIS or with no spatial layers: the page took the table list from the
+  panel, and that list holds spatial tables only, so the run stopped with
+  "the table list is empty". The page now asks the connection for all base
+  tables (`catalog.fetch_tables()`), which is also what these catalog-level
+  checks are meant for — they never touch geometry.
+
+## [0.56.0] - 2026-12-21
+
+### Added
+
+- A separate "Postgres" tab with five checks that work over the system catalog
+  and do not touch the geometry:
+  "Invalid indexes" (`pg_index.indisvalid = false`, left behind by an
+  interrupted `CREATE INDEX CONCURRENTLY`),
+  "Sequence lags behind max()" (the sequence attached to a serial or identity
+  column is below the column maximum, so the next INSERT hits a key conflict),
+  "Autovacuum disabled or not running" (`reloptions` has
+  `autovacuum_enabled=false`, or the table holds dead rows and has had no
+  vacuum for longer than the threshold),
+  "No CLUSTER by GiST" (a GiST index exists but `indisclustered` is false) and
+  "Bloated indexes" (an index larger than the configured share of the table
+  data size, so lookups read empty pages; tables under 1 MB are skipped because
+  an index there is always larger than the data).
+- Two thresholds with tooltips: "Vacuum age, days" (7) and "Index size vs data,
+  %" (100).
+- A third history kind: `postgres` runs are stored in their own SQLite table
+  `postgres_checks`, and the Checks sub-tab of the statistics has a
+  "PostgreSQL checks" entry in the kind list.
+- English translations for the five checks and the new thresholds.
+
+### Changed
+
+- `QualityTabPage` takes the history kind instead of guessing it from the page
+  order, and the "Thresholds" button now appears for catalog checks too.
+
 ## [0.55.0] - 2026-12-01
 
 ### Added

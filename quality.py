@@ -57,6 +57,21 @@ THRESHOLD_DEFAULTS = {
     # точками объекта.
     "spread_parts": 100000,
     "spread_parts_geographic": 100000,
+    # Сколько дней без VACUUM/autovacuum считается запущенностью.
+    "vacuum_days": 7,
+    # Размер индексов в процентах от объёма данных таблицы: выше — раздутие.
+    "index_bloat_ratio": 100,
+    # Таблицы меньше этого размера не проверяются на раздутие индексов:
+    # на маленьких таблицах индекс всегда больше данных.
+    "index_bloat_min_bytes": 1048576,
+    # Порог сходства для поиска опечаток по триграммам, в процентах.
+    "similarity_percent": 60,
+    # Долгая транзакция, держащая блокировку таблицы, в минутах.
+    "long_tx_minutes": 5,
+    # Сколько сигм от среднего считается выбросом (размер и удалённость).
+    "outlier_sigma": 3,
+    # Сколько дыр в полигоне считается аномалией.
+    "max_holes": 10,
 }
 
 THRESHOLD_KEY = "zgeopg/quality"
@@ -144,6 +159,77 @@ def save_field_patterns(text: str) -> None:
     """Сохранить шаблоны полей в настройках."""
 
     QSettings().setValue(PATTERN_KEY, str(text or ""))
+
+
+RANGE_KEY = THRESHOLD_KEY + "/field_ranges"
+DATE_PAIR_KEY = THRESHOLD_KEY + "/date_pairs"
+
+
+def parse_field_ranges(text: str) -> dict:
+    """Разобрать диапазоны числовых полей: «колонка|мин|макс».
+
+    Любая из границ может быть пустой — тогда она не проверяется. Если вместо
+    имени колонки указано ``*``, диапазон применяется ко всем числовым
+    столбцам без своего диапазона.
+    """
+
+    ranges = {}
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        parts = line.split("|")
+        if len(parts) < 3:
+            continue
+        name = parts[0].strip()
+        limits = []
+        for raw in parts[1:3]:
+            raw = raw.strip()
+            try:
+                limits.append(float(raw) if raw else None)
+            except ValueError:
+                limits.append(None)
+        if name and (limits[0] is not None or limits[1] is not None):
+            ranges[name] = (limits[0], limits[1])
+    return ranges
+
+
+def load_field_ranges() -> dict:
+    """Диапазоны числовых полей из настроек: колонка — (мин, макс)."""
+
+    return parse_field_ranges(QSettings().value(RANGE_KEY, ""))
+
+
+def save_field_ranges(text: str) -> None:
+    """Сохранить диапазоны числовых полей в настройках."""
+
+    QSettings().setValue(RANGE_KEY, str(text or ""))
+
+
+def parse_date_pairs(text: str) -> List[Tuple[str, str]]:
+    """Разобрать пары столбцов с датами: «начало|конец»."""
+
+    pairs: List[Tuple[str, str]] = []
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        start, end = line.split("|", 1)
+        start = start.strip()
+        end = end.strip()
+        if start and end:
+            pairs.append((start, end))
+    return pairs
+
+
+def load_date_pairs() -> List[Tuple[str, str]]:
+    """Пары столбцов с датами из настроек."""
+
+    return parse_date_pairs(QSettings().value(DATE_PAIR_KEY, ""))
+
+
+def save_date_pairs(text: str) -> None:
+    """Сохранить пары столбцов с датами в настройках."""
+
+    QSettings().setValue(DATE_PAIR_KEY, str(text or ""))
 
 
 @dataclass(frozen=True)
@@ -603,34 +689,6 @@ QUALITY_CHECKS: List[QualityCheck] = [
             "  SELECT 1 FROM pg_catalog.pg_stat_user_tables s "
             "  WHERE s.schemaname = {schema_lit} AND s.relname = {name_lit} "
             "    AND s.n_dead_tup > s.n_live_tup * {dead_ratio} / 100.0"
-            ") THEN 1 ELSE 0 END"
-        ),
-    ),
-    QualityCheck(
-        key="no_primary_key",
-        title="Нет первичного ключа",
-        summary="У таблицы нет ограничения PRIMARY KEY.",
-        description=(
-            "Каталог показывает, что первичного ключа нет. Такую таблицу нельзя "
-            "корректно редактировать в QGIS: слой открывается только на чтение, "
-            "потому что редактору нечем однозначно указать строку. Кроме того, "
-            "ничто не мешает появлению полных дублей. Проверка мгновенная, "
-            "данные не читаются."
-        ),
-        fix=(
-            "Добавить первичный ключ: ALTER TABLE ... ADD PRIMARY KEY (id) или "
-            "создать столбец-идентификатор (GENERATED ALWAYS AS IDENTITY)."
-        ),
-        from_catalog=True,
-        catalog_sql=(
-            "SELECT CASE WHEN EXISTS ("
-            "  SELECT 1 FROM pg_catalog.pg_class c "
-            "  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-            "  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} "
-            "    AND NOT EXISTS ("
-            "      SELECT 1 FROM pg_catalog.pg_index i "
-            "      WHERE i.indrelid = c.oid AND i.indisprimary"
-            "    )"
             ") THEN 1 ELSE 0 END"
         ),
     ),
@@ -1113,8 +1171,8 @@ QUALITY_CHECKS: List[QualityCheck] = [
         enabled_by_default=False,
         filter_sql=(
             "EXISTS (SELECT 1 FROM {table} b\n"
-            "  WHERE b.{geom_col} && {geom}\n"
-            "    AND ST_Overlaps(b.{geom_col}, {geom}))"
+            "  WHERE b.{geom_col} && {table}.{geom_col}\n"
+            "    AND ST_Overlaps(b.{geom_col}, {table}.{geom_col}))"
         ),
     ),
     QualityCheck(
@@ -1153,15 +1211,15 @@ QUALITY_CHECKS: List[QualityCheck] = [
         enabled_by_default=False,
         filter_sql=(
             "EXISTS (SELECT 1 FROM {table} b\n"
-            "  WHERE b.{geom_col} && {geom}\n"
-            "    AND NOT ST_Equals(b.{geom_col}, {geom})\n"
-            "    AND ST_DWithin(b.{geom_col}, {geom}, {overlap_tolerance}))"
+            "  WHERE b.{geom_col} && {table}.{geom_col}\n"
+            "    AND NOT ST_Equals(b.{geom_col}, {table}.{geom_col})\n"
+            "    AND ST_DWithin(b.{geom_col}, {table}.{geom_col}, {overlap_tolerance}))"
         ),
         filter_sql_geographic=(
             "EXISTS (SELECT 1 FROM {table} b\n"
-            "  WHERE b.{geom_col} && {geom}\n"
-            "    AND NOT ST_Equals(b.{geom_col}, {geom})\n"
-            "    AND ST_DWithin(b.{geom_col}::geography, {geom}::geography, "
+            "  WHERE b.{geom_col} && {table}.{geom_col}\n"
+            "    AND NOT ST_Equals(b.{geom_col}, {table}.{geom_col})\n"
+            "    AND ST_DWithin(b.{geom_col}::geography, {table}.{geom_col}::geography, "
             "{overlap_tolerance_geographic}))"
         ),
     ),
@@ -1207,22 +1265,328 @@ QUALITY_CHECKS: List[QualityCheck] = [
         enabled_by_default=False,
         filter_sql=(
             "EXISTS (SELECT 1 FROM {table} b\n"
-            "  WHERE b.{geom_col} && {geom}\n"
-            "    AND ST_IsValid(b.{geom_col}) AND ST_IsValid({geom})\n"
-            "    AND ST_Intersects(b.{geom_col}, {geom})\n"
-            "    AND ST_Area(ST_Intersection(b.{geom_col}, {geom})) > 0\n"
-            "    AND ST_Area(ST_Intersection(b.{geom_col}, {geom})) < "
+            "  WHERE b.{geom_col} && {table}.{geom_col}\n"
+            "    AND ST_IsValid(b.{geom_col}) AND ST_IsValid({table}.{geom_col})\n"
+            "    AND ST_Intersects(b.{geom_col}, {table}.{geom_col})\n"
+            "    AND ST_Area(ST_Intersection(b.{geom_col}, {table}.{geom_col})) > 0\n"
+            "    AND ST_Area(ST_Intersection(b.{geom_col}, {table}.{geom_col})) < "
             "{sliver_area})"
         ),
         filter_sql_geographic=(
             "EXISTS (SELECT 1 FROM {table} b\n"
-            "  WHERE b.{geom_col} && {geom}\n"
-            "    AND ST_IsValid(b.{geom_col}) AND ST_IsValid({geom})\n"
-            "    AND ST_Intersects(b.{geom_col}, {geom})\n"
-            "    AND ST_Area(ST_Intersection(b.{geom_col}, {geom})::geography) "
+            "  WHERE b.{geom_col} && {table}.{geom_col}\n"
+            "    AND ST_IsValid(b.{geom_col}) AND ST_IsValid({table}.{geom_col})\n"
+            "    AND ST_Intersects(b.{geom_col}, {table}.{geom_col})\n"
+            "    AND ST_Area(ST_Intersection(b.{geom_col}, {table}.{geom_col})::geography) "
             "> 0\n"
-            "    AND ST_Area(ST_Intersection(b.{geom_col}, {geom})::geography) "
+            "    AND ST_Area(ST_Intersection(b.{geom_col}, {table}.{geom_col})::geography) "
             "< {sliver_area_geographic})"
+        ),
+    ),
+    QualityCheck(
+        key="null_island",
+        title="Точки в (0, 0)",
+        summary="Центр объекта лежит точно в нулевых координатах.",
+        description=(
+            "Проверка ищет объекты, у которых центроид ровно в точке (0, 0). "
+            "Это Null Island — координаты-заглушка, которая появляется, когда "
+            "геокодер не нашёл адрес или при импорте не заполнили координаты. "
+            "Объект висит в Гвинейском заливе, а на карте его не видно: "
+            "«Приблизить к слою» уводит камеру к нулю, отчёт показывает "
+            "объект, которого нет на местности."
+        ),
+        fix=(
+            "Найти объекты на карте и исправить координаты вручную или "
+            "перезалить из источника: SELECT * FROM ... WHERE "
+            "ST_X(ST_Centroid(geom)) = 0 AND ST_Y(ST_Centroid(geom)) = 0."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND ST_X(ST_Centroid({geom})) = 0 AND ST_Y(ST_Centroid({geom})) = 0"
+        ),
+    ),
+    QualityCheck(
+        key="giant_feature",
+        title="Аномально большой объект",
+        summary="Площадь или длина объекта выше среднего более чем на три сигмы.",
+        description=(
+            "Для полигонального или линейного слоя считается средняя площадь "
+            "(длина) и её стандартное отклонение, затем ищутся объекты больше "
+            "среднего +3σ. Так выглядит объект, который по ошибке объединили с "
+            "соседями, или единичный полигон, поглотивший весь район: "
+            "слой тяжелеет, а карта и сводки по площади врут. Число сигм — "
+            "порог из настроек, по умолчанию 3."
+        ),
+        fix=(
+            "Проверить крупные объекты на карте и разделить или обрезать их: "
+            "ST_Subdivide(geom, <число вершин>) либо правка в редакторе QGIS."
+        ),
+        sql=(
+            "WITH s AS (\n"
+            "  SELECT avg(m) AS a, coalesce(stddev_pop(m), 0) AS d FROM (\n"
+            "    SELECT CASE WHEN GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "                THEN ST_Area({geom}) ELSE ST_Length({geom}) END AS m\n"
+            "    FROM {table}\n"
+            "    WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "      AND GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON', 'LINESTRING', 'MULTILINESTRING')\n"
+            "  ) t\n"
+            ")\n"
+            "SELECT count(*) FROM {table}, s\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON', 'LINESTRING', 'MULTILINESTRING')\n"
+            "  AND (CASE WHEN GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "            THEN ST_Area({geom}) ELSE ST_Length({geom}) END) > s.a + {outlier_sigma} * s.d"
+        ),
+        filter_sql=(
+            "GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON', 'LINESTRING', 'MULTILINESTRING')\n"
+            "AND (CASE WHEN GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "          THEN ST_Area({geom}) ELSE ST_Length({geom}) END) > (\n"
+            "  SELECT avg(m) + {outlier_sigma} * coalesce(stddev_pop(m), 0) FROM (\n"
+            "    SELECT CASE WHEN GeometryType({geom_col}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "                THEN ST_Area({geom_col}) ELSE ST_Length({geom_col}) END AS m\n"
+            "    FROM {table}\n"
+            "    WHERE {geom_col} IS NOT NULL AND NOT ST_IsEmpty({geom_col})\n"
+            "      AND GeometryType({geom_col}) IN ('POLYGON', 'MULTIPOLYGON', 'LINESTRING', 'MULTILINESTRING')\n"
+            "  ) t)"
+        ),
+    ),
+    QualityCheck(
+        key="polygon_in_polygon",
+        title="Полигон внутри полигона",
+        summary="Один полигон целиком лежит внутри другого полигона слоя.",
+        description=(
+            "Проверка ищет пары полигонов одного слоя, где меньший целиком "
+            "помещается в большем (ST_Contains) и дыры в родителе нет. Обычно "
+            "это ошибка слияния или наложения: внутри района остался "
+            "дублирующий объект, площадь считается дважды, а подписи "
+            "накладываются. Проверка тяжёлая — соединение таблицы с самой "
+            "собой, поэтому по умолчанию выключена."
+        ),
+        fix=(
+            "Найти пары запросом SELECT a.id, b.id FROM ... a JOIN ... b ON "
+            "a.geom && b.geom AND ST_Contains(a.geom, b.geom) и удалить "
+            "лишний внутренний объект или вырезать его дырой в родителе."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table} a JOIN {table} b\n"
+            "  ON a.ctid < b.ctid AND a.{geom_col} && b.{geom_col}\n"
+            "WHERE a.{geom_col} IS NOT NULL AND b.{geom_col} IS NOT NULL\n"
+            "  AND NOT ST_IsEmpty(a.{geom_col}) AND NOT ST_IsEmpty(b.{geom_col})\n"
+            "  AND GeometryType(a.{geom_col}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "  AND GeometryType(b.{geom_col}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "  AND ST_Contains(a.{geom_col}, b.{geom_col})\n"
+            "  AND ST_Area(a.{geom_col}) > ST_Area(b.{geom_col})"
+        ),
+        filter_sql=(
+            "EXISTS (SELECT 1 FROM {table} b\n"
+            "  WHERE b.{geom_col} && {table}.{geom_col}\n"
+            "    AND ST_Contains(b.{geom_col}, {table}.{geom_col})\n"
+            "    AND ST_Area(b.{geom_col}) > ST_Area({table}.{geom_col}))"
+        ),
+        enabled_by_default=False,
+    ),
+    QualityCheck(
+        key="spatial_outliers",
+        title="Пространственные выбросы",
+        summary="Объект находится далеко от основной массы слоя.",
+        description=(
+            "Проверка находит центроид всего слоя (ST_Centroid(ST_Collect)), "
+            "считает расстояние от него до каждого объекта и помечает объекты "
+            "дальше среднего расстояния +3σ. Так ловятся единичные объекты с "
+            "битыми координатами: перепутанные оси, лишний ноль в разряде, "
+            "чужой район. «Показать все объекты» из-за такого объекта "
+            "показывает всю карту, а фильтры по рамке читают лишние строки."
+        ),
+        fix=(
+            "Проверить найденные объекты на карте и исправить координаты: "
+            "SELECT * FROM ... ORDER BY ST_Distance(ST_Centroid(geom), "
+            "(SELECT ST_Centroid(ST_Collect(geom)) FROM ...)) DESC LIMIT 50."
+        ),
+        sql=(
+            "WITH c AS (\n"
+            "  SELECT ST_Centroid(ST_Collect({geom})) AS pt FROM {table}\n"
+            "  WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "), d AS (\n"
+            "  SELECT ST_Distance(ST_Centroid({geom}), c.pt) AS dist\n"
+            "  FROM {table}, c\n"
+            "  WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            ")\n"
+            "SELECT count(*) FROM d\n"
+            "WHERE dist > (SELECT avg(dist) + {outlier_sigma} * coalesce(stddev_pop(dist), 0) FROM d)"
+        ),
+        filter_sql=(
+            "ST_Distance(ST_Centroid({geom}), (SELECT ST_Centroid(ST_Collect({geom_col})) FROM {table} WHERE {geom_col} IS NOT NULL AND NOT ST_IsEmpty({geom_col}))) > (\n"
+            "  SELECT avg(dist) + {outlier_sigma} * coalesce(stddev_pop(dist), 0) FROM (\n"
+            "    SELECT ST_Distance(ST_Centroid({geom_col}), (SELECT ST_Centroid(ST_Collect({geom_col})) FROM {table} WHERE {geom_col} IS NOT NULL AND NOT ST_IsEmpty({geom_col}))) AS dist\n"
+            "    FROM {table} WHERE {geom_col} IS NOT NULL AND NOT ST_IsEmpty({geom_col})) t)"
+        ),
+    ),
+    QualityCheck(
+        key="dangling_lines",
+        title="Висячие концы линий",
+        summary="Конец линии ни с одной другой линией не соединён.",
+        description=(
+            "Проверка ищет линии, у которых начало или конец не пересекается "
+            "ни с одной другой линией слоя (ST_StartPoint / ST_EndPoint и "
+            "NOT EXISTS по ST_Intersects). Так выглядят разорванные дороги, "
+            "реки и сети после обрезки или склейки: маршрутизация не проходит "
+            "через разрыв, а анализ сети разбивает слой на куски. Проверка "
+            "только для LINESTRING и тяжёлая (каждая линия сверяется со "
+            "слоем), поэтому по умолчанию выключена."
+        ),
+        fix=(
+            "Найти концы и сшить линии: ST_Snap(a.geom, b.geom, <допуск>) или "
+            "продлить линию до соседней в редакторе QGIS."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table} a\n"
+            "WHERE a.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(a.{geom_col})\n"
+            "  AND GeometryType(a.{geom_col}) = 'LINESTRING'\n"
+            "  AND (\n"
+            "    NOT EXISTS (SELECT 1 FROM {table} b\n"
+            "      WHERE b.ctid <> a.ctid AND b.{geom_col} && ST_StartPoint(a.{geom_col})\n"
+            "        AND ST_Intersects(b.{geom_col}, ST_StartPoint(a.{geom_col})))\n"
+            "    OR NOT EXISTS (SELECT 1 FROM {table} b\n"
+            "      WHERE b.ctid <> a.ctid AND b.{geom_col} && ST_EndPoint(a.{geom_col})\n"
+            "        AND ST_Intersects(b.{geom_col}, ST_EndPoint(a.{geom_col}))))"
+        ),
+        filter_sql=(
+            "GeometryType({geom}) = 'LINESTRING' AND (\n"
+            "  NOT EXISTS (SELECT 1 FROM {table} b\n"
+            "    WHERE b.{geom_col} && ST_StartPoint({table}.{geom_col})\n"
+            "      AND NOT ST_Equals(b.{geom_col}, {table}.{geom_col})\n"
+            "      AND ST_Intersects(b.{geom_col}, ST_StartPoint({table}.{geom_col})))\n"
+            "  OR NOT EXISTS (SELECT 1 FROM {table} b\n"
+            "    WHERE b.{geom_col} && ST_EndPoint({table}.{geom_col})\n"
+            "      AND NOT ST_Equals(b.{geom_col}, {table}.{geom_col})\n"
+            "      AND ST_Intersects(b.{geom_col}, ST_EndPoint({table}.{geom_col}))))"
+        ),
+        enabled_by_default=False,
+    ),
+    QualityCheck(
+        key="line_crossings",
+        title="Пересечения линий вне узлов",
+        summary="Линии пересекаются без общей узловой точки.",
+        description=(
+            "Проверка ищет пары линий одного слоя, которые пересекаются "
+            "(ST_Crosses), но не имеют общей вершины в месте пересечения: "
+            "граф получается разорванным. Так выглядят дороги и сети, "
+            "нарисованные разными людьми или импортированные из разных "
+            "источников: на карте перекрёсток есть, а для маршрутизации его "
+            "нет. Проверка тяжёлая (соединение таблицы с самой собой), "
+            "по умолчанию выключена."
+        ),
+        fix=(
+            "Найти пары запросом SELECT a.id, b.id FROM ... a JOIN ... b ON "
+            "a.geom && b.geom AND ST_Crosses(a.geom, b.geom) и разрезать "
+            "линии в точке пересечения (ST_Node или ST_Split)."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table} a JOIN {table} b\n"
+            "  ON a.ctid < b.ctid AND a.{geom_col} && b.{geom_col}\n"
+            "WHERE a.{geom_col} IS NOT NULL AND b.{geom_col} IS NOT NULL\n"
+            "  AND NOT ST_IsEmpty(a.{geom_col}) AND NOT ST_IsEmpty(b.{geom_col})\n"
+            "  AND GeometryType(a.{geom_col}) IN ('LINESTRING', 'MULTILINESTRING')\n"
+            "  AND GeometryType(b.{geom_col}) IN ('LINESTRING', 'MULTILINESTRING')\n"
+            "  AND ST_Crosses(a.{geom_col}, b.{geom_col})"
+        ),
+        filter_sql=(
+            "EXISTS (SELECT 1 FROM {table} b\n"
+            "  WHERE b.{geom_col} && {table}.{geom_col}\n"
+            "    AND ST_Crosses(b.{geom_col}, {table}.{geom_col}))"
+        ),
+        enabled_by_default=False,
+    ),
+    QualityCheck(
+        key="coverage_gaps",
+        title="Щели в покрытии",
+        summary="Дыра полигона не покрыта ни одним соседним полигоном.",
+        description=(
+            "Проверка разбирает внутренние кольца полигонов "
+            "(ST_DumpRings) и ищет дыры, которые не покрывает ни один другой "
+            "полигон слоя. В корректном покрытии дыра — это соседний объект "
+            "или вырез, но если не покрыта — на месте дыры щель: площадь "
+            "потеряна, объект на карте выглядит дырявым, а наложение с "
+            "соседями даёт разрывы. Проверка тяжёлая, по умолчанию выключена."
+        ),
+        fix=(
+            "Залить дыру (ST_MakePolygon(ST_ExteriorRing(geom))) или нарезать "
+            "покрытие заново: ST_Union соседей с последующим ST_Difference."
+        ),
+        sql=(
+            "SELECT count(*) FROM (\n"
+            "  SELECT r.geom AS hole\n"
+            "  FROM (\n"
+            "    SELECT (ST_Dump(a.{geom_col})).geom AS g\n"
+            "    FROM {table} a\n"
+            "    WHERE a.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(a.{geom_col})\n"
+            "      AND GeometryType(a.{geom_col}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "  ) d, LATERAL ST_DumpRings(d.g) r\n"
+            "  WHERE r.path[1] > 0\n"
+            ") h\n"
+            "WHERE NOT EXISTS (\n"
+            "  SELECT 1 FROM {table} b\n"
+            "  WHERE b.{geom_col} IS NOT NULL AND b.{geom_col} && h.hole\n"
+            "    AND ST_Covers(b.{geom_col}, h.hole)\n"
+            ")"
+        ),
+        filter_sql=(
+            "EXISTS (\n"
+            "  SELECT 1 FROM (\n"
+            "    SELECT r.geom AS hole\n"
+            "    FROM (SELECT (ST_Dump({geom})).geom AS g) d, LATERAL ST_DumpRings(d.g) r\n"
+            "    WHERE r.path[1] > 0\n"
+            "  ) h\n"
+            "  WHERE NOT EXISTS (\n"
+            "    SELECT 1 FROM {table} b\n"
+            "    WHERE b.{geom_col} && h.hole AND ST_Covers(b.{geom_col}, h.hole))\n"
+            ")"
+        ),
+        enabled_by_default=False,
+    ),
+    QualityCheck(
+        key="flat_3d",
+        title="Плоская 3D-геометрия",
+        summary="Z есть, но у всех вершин одинаковый — объём нулевой.",
+        description=(
+            "Проверка ищет объекты с координатой Z (ST_Zmflag 2 или 3), у "
+            "которых минимальная и максимальная высота совпадают: "
+            "ST_ZMin = ST_ZMax. Формально геометрия 3D, но объёма у неё нет: "
+            "модель плоская, объёмные операции и расчёт TIN дают ноль, а "
+            "часть хранилищ и форматов считает такую геометрию 2D."
+        ),
+        fix=(
+            "Убрать пустую размерность или заполнить высоты: UPDATE ... SET "
+            "geom = ST_Force2D(geom) — либо задать реальные значения Z."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND ST_Zmflag({geom}) IN (2, 3)\n"
+            "  AND ST_ZMin({geom}) = ST_ZMax({geom})"
+        ),
+    ),
+    QualityCheck(
+        key="many_holes",
+        title="Много дыр в полигоне",
+        summary="Число внутренних колец полигона выше порога из настроек.",
+        description=(
+            "Сравнивается ST_NumInteriorRings с порогом из настроек — по "
+            "умолчанию 10. Полигон с десятками дыр обычно получился после "
+            "неаккуратного наложения или разности: объект рисуется медленно, "
+            "объём топологии растёт, а найти настоящую дыру среди десятков "
+            "мелких невозможно."
+        ),
+        fix=(
+            "Проверить дыры и удалить лишние: ST_SimplifyPreserveTopology(geom, "
+            "<допуск>) или пересборка объекта в редакторе QGIS."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "  AND ST_NumInteriorRings(ST_GeometryN({geom}, 1)) > {max_holes}"
         ),
     ),
 ]
@@ -1247,12 +1611,22 @@ class AttributeCheck:
     kind: str = "text"
     mode: str = "or"
     condition: str = ""
+    # Запасное условие: когда pg_trgm не считает кириллицу словами
+    # (так бывает на Windows), берётся расстояние Левенштейна.
+    condition_alt: str = ""
     # Проверка по умолчанию выключена: она слишком долгая для обычного прогона.
     enabled_by_default: bool = True
     # Условие содержит {values} — список значений справочника из настроек.
     uses_reference: bool = False
     # Условие содержит {pattern} — шаблон поля из настроек.
     uses_pattern: bool = False
+    # Проверка берёт диапазоны из настроек (колонка|мин|макс), а без них
+    # считает проблемой отрицательные значения.
+    uses_ranges: bool = False
+    # Проверка сравнивает пары столбцов с датами из настроек (начало|конец).
+    uses_pairs: bool = False
+    # Условие содержит {similarity} — порог сходства триграмм из настроек.
+    uses_similarity: bool = False
 
 
 MODE_OR = "or"
@@ -1655,6 +2029,400 @@ ATTRIBUTE_CHECKS: List[AttributeCheck] = [
         kind="all",
         mode=MODE_EMPTY_ROWS,
     ),
+    AttributeCheck(
+        key="attr_empty_column",
+        title="Полностью пустой столбец",
+        summary="В столбце нет ни одного заполненного значения.",
+        description=(
+            "Проверка находит атрибутивные столбцы, у которых все значения "
+            "NULL: поле объявлено, но данные в него никогда не попадали — "
+            "признак незавершённого импорта или поля, которое не заполняет "
+            "источник. Пустой столбец занимает место в каждой строке, "
+            "попадает в выгрузки и выборки пустой колонкой, а фильтры и "
+            "сводки по нему всегда дают NULL. Строки пустой таблицы не "
+            "считаются."
+        ),
+        fix=(
+            "Заполнить столбец из источника или убрать его из таблицы: "
+            "ALTER TABLE ... DROP COLUMN ... — если поле не нужно."
+        ),
+        kind="all",
+        mode=MODE_PER_COLUMN,
+        condition=(
+            "SELECT CASE WHEN count(*) > 0 AND count({col}) = 0 THEN 1 "
+            "ELSE 0 END FROM {table}"
+        ),
+    ),
+    AttributeCheck(
+        key="attr_out_of_range",
+        title="Отрицательные и вне диапазона значения",
+        summary="Число меньше нуля или выходит за границы из настроек.",
+        description=(
+            "Проверка смотрит на числовые столбцы: значения меньше нуля "
+            "считаются проблемой всегда — площади, расстояния, население и "
+            "коды не бывают отрицательными, а минус обычно появляется от "
+            "ошибки расчёта или формата. Если для столбца задан диапазон в "
+            "окне «Пороги» («Диапазоны числовых полей: колонка | мин | макс»), "
+            "проверяются его границы, а не ноль: так ловятся выбросы вроде "
+            "года 2062 или площади в квадратных километрах вместо метров."
+        ),
+        fix=(
+            "Исправить значения вручную или заменить невозможные на NULL: "
+            "UPDATE ... SET поле = NULL WHERE поле < 0."
+        ),
+        kind="numeric",
+        uses_ranges=True,
+    ),
+    AttributeCheck(
+        key="attr_invisible_chars",
+        title="Невидимые символы",
+        summary="В тексте есть zero-width space, BOM или мягкий перенос.",
+        description=(
+            "Проверка ищет невидимые символы, которые не ловит проверка "
+            "управляющих: пробел нулевой ширины (U+200B), метка порядка "
+            "байтов (U+FEFF) и мягкий перенос (U+00AD). Они приходят при "
+            "копировании из Word, PDF и веб-страниц, глазом не видны, но "
+            "ломают сравнение строк, поиск по точному значению и соединение "
+            "таблиц: «Москва» с невидимым символом не равна «Москва»."
+        ),
+        fix=(
+            "Удалить невидимые символы: UPDATE ... SET поле = "
+            "regexp_replace(поле, E'[\\u200B\\uFEFF\\u00AD]', '', 'g')."
+        ),
+        kind="text",
+        condition="{col} ~ E'[\\u200B\\uFEFF\\u00AD]'",
+    ),
+    AttributeCheck(
+        key="attr_near_duplicates",
+        title="Почти дубликаты (опечатки)",
+        summary="Значения похожи по триграммам — вероятна опечатка.",
+        description=(
+            "Проверка ищет пары значений одного текстового столбца, у которых "
+            "сходство триграмм выше порога из настроек — по умолчанию 60 %. "
+            "Так находятся опечатки, которые точное сравнение не видит: "
+            "«Масква» и «Москва», «ООО Ромашка» и «ООО Ромашко». Совпадения "
+            "с разным регистром и пробелами по краям из сравнения исключены — "
+            "для них есть отдельная проверка. Нужно расширение pg_trgm; если "
+            "оно установлено, но не считает кириллицу словами (так бывает на "
+            "Windows-серверах), берётся расстояние Левенштейна из "
+            "fuzzystrmatch. Без обоих расширений проверка не выполняется. "
+            "Проверка тяжёлая (соединение таблицы с самой собой), поэтому по "
+            "умолчанию выключена."
+        ),
+        fix=(
+            "Посмотреть пары и исправить опечатку: SELECT * FROM ... a JOIN ... "
+            "b ON similarity(lower(a.поле), lower(b.поле)) > 0.6."
+        ),
+        kind="text",
+        mode=MODE_PER_COLUMN,
+        uses_similarity=True,
+        enabled_by_default=False,
+        condition=(
+            "SELECT count(*) FROM {table} a JOIN {table} b ON a.ctid < b.ctid\n"
+            "WHERE a.{col} IS NOT NULL AND b.{col} IS NOT NULL\n"
+            "  AND length(btrim(a.{col})) >= 3 AND length(btrim(b.{col})) >= 3\n"
+            "  AND lower(btrim(a.{col})) <> lower(btrim(b.{col}))\n"
+            "  AND similarity(lower(btrim(a.{col})), lower(btrim(b.{col}))) "
+            "> {similarity}"
+        ),
+        condition_alt=(
+            "SELECT count(*) FROM {table} a JOIN {table} b ON a.ctid < b.ctid\n"
+            "WHERE a.{col} IS NOT NULL AND b.{col} IS NOT NULL\n"
+            "  AND length(btrim(a.{col})) BETWEEN 3 AND 255\n"
+            "  AND length(btrim(b.{col})) BETWEEN 3 AND 255\n"
+            "  AND lower(btrim(a.{col})) <> lower(btrim(b.{col}))\n"
+            "  AND (1.0 - levenshtein(lower(btrim(a.{col})), "
+            "lower(btrim(b.{col})))::numeric / greatest(length(btrim(a.{col})), "
+            "length(btrim(b.{col})))) > {similarity}"
+        ),
+    ),
+    AttributeCheck(
+        key="attr_constant_column",
+        title="Столбец-константа",
+        summary="Во всех строках столбца одно и то же значение.",
+        description=(
+            "Проверка ищет столбцы, где при наличии данных во всех строках "
+            "стоит одно и то же значение: категория «не указано», давление "
+            "по умолчанию, копия одного поля в другое. Обычно это признак "
+            "сломанного источника или ошибочного преобразования при импорте; "
+            "такой столбец не несёт смысла, но попадает в сводки и путает "
+            "пользователя."
+        ),
+        fix=(
+            "Понять, почему значение одно, и заполнить поле настоящими "
+            "данными или убрать его: SELECT поле, count(*) FROM ... GROUP BY 1."
+        ),
+        kind="all",
+        mode=MODE_PER_COLUMN,
+        condition=(
+            "SELECT CASE WHEN count(*) > 1 AND count(DISTINCT {col}) = 1 THEN 1 "
+            "ELSE 0 END FROM {table}"
+        ),
+    ),
+    AttributeCheck(
+        key="attr_date_order",
+        title="Нарушен порядок дат",
+        summary="Конец периода раньше начала.",
+        description=(
+            "Проверка сравнивает пары столбцов с датами, заданные в окне "
+            "«Пороги» («Пары дат: начало | конец»), и считает строки, где "
+            "дата окончания раньше даты начала. Так выглядят опечатки в "
+            "годах, перепутанные местами поля и импорт из двух источников "
+            "с разными форматами дат. Пока пары не заданы, проверка не "
+            "выполняется."
+        ),
+        fix=(
+            "Поменять даты местами или исправить ошибочную: SELECT * FROM ... "
+            "WHERE конец < начало."
+        ),
+        kind="all",
+        uses_pairs=True,
+    ),
+]
+
+
+# Проверки уровня самой базы PostgreSQL: индексы, последовательности, vacuum.
+# Они не касаются геометрии и работают по каталогу, поэтому выполняются
+# мгновенно и годятся для любой таблицы, не только пространственной.
+POSTGRES_CHECKS: List[QualityCheck] = [
+    QualityCheck(
+        key="pg_invalid_indexes",
+        title="Невалидные индексы",
+        summary="В таблице есть индекс с признаком indisvalid = false.",
+        description=(
+            "Индекс невалиден, если CREATE INDEX CONCURRENTLY был прерван или "
+            "упал: в каталоге такая запись остаётся, но планировщик её не "
+            "использует. Вставка продолжает платить за обслуживание индекса, а "
+            "поиск по нему идёт полным перебором: таблица растёт, запросы "
+            "замедляются без пользы от индекса. Проверка смотрит на "
+            "pg_index.indisvalid и не читает данные."
+        ),
+        fix=(
+            "Пересоздать индекс без блокировки: DROP INDEX CONCURRENTLY "
+            "<индекс>; CREATE INDEX CONCURRENTLY ... USING gist (geom)."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_index i \n  JOIN pg_catalog.pg_class c ON c.oid = i.indrelid \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND NOT i.indisvalid\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_sequence_lag",
+        title="Последовательность отстаёт от max()",
+        summary="Последнее значение sequence меньше максимума в столбце.",
+        description=(
+            "Проверка сравнивает last_value связанной последовательности с "
+            "максимумом столбца, к которому она привязана (serial, identity). "
+            "Если последовательность отстаёт, следующий INSERT упадёт на "
+            "конфликте ключа. Так бывает после COPY и восстановления дампа, когда "
+            "данные пришли с явными идентификаторами, а последовательность не "
+            "двигали. Проверка работает по каталогу, данные не изменяются."
+        ),
+        fix=(
+            "Подтянуть последовательность к данным: SELECT "
+            "setval('<последовательность>', (SELECT max(<столбец>) FROM "
+            "<таблица>))."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_class seq \n  JOIN pg_catalog.pg_namespace sn ON sn.oid = seq.relnamespace \n  JOIN pg_catalog.pg_depend d \n    ON d.objid = seq.oid \n    AND d.classid = 'pg_catalog.pg_class'::regclass \n    AND d.refclassid = 'pg_catalog.pg_class'::regclass \n  JOIN pg_catalog.pg_class c ON c.oid = d.refobjid \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  JOIN pg_catalog.pg_attribute a \n    ON a.attrelid = c.oid AND a.attnum = d.refobjsubid \n  JOIN pg_catalog.pg_sequences s \n    ON s.schemaname = sn.nspname AND s.sequencename = seq.relname \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND s.last_value < COALESCE((xpath('/row/v/text()', \n      query_to_xml(format('SELECT max(%I) AS v FROM %I.%I', \n        a.attname, n.nspname, c.relname), true, true, '')))[1]::text::bigint, 0)\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_no_autovacuum",
+        title="Autovacuum отключён или не работал",
+        summary="Вакуума не было дольше порога или он запрещён опциями таблицы.",
+        description=(
+            "Проверка ищет таблицы, у которых autovacuum выключен через "
+            "reloptions (autovacuum_enabled=false) или у которых есть мёртвые строки "
+            "и нет вакуума дольше порога из настроек — по умолчанию 7 дней. "
+            "Свежая таблица без мёртвых строк не считается проблемой. Без "
+            "очистки мёртвые строки остаются в страницах: таблица пухнет, карта и "
+            "выборки читают лишние страницы, а проверки качества идут дольше. "
+            "Сведения берутся из pg_stat_user_tables."
+        ),
+        fix=(
+            "Включить autovacuum для таблицы: ALTER TABLE ... SET "
+            "(autovacuum_enabled = true) и выполнить VACUUM (ANALYZE) ...; при "
+            "сильном раздутии — VACUUM FULL или pg_repack."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_class c \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit}\n    AND (coalesce(c.reloptions, ARRAY[]::text[]) @> \n        ARRAY['autovacuum_enabled=false'] \n      OR (s.n_dead_tup > 0 AND coalesce(now() - \n        greatest(s.last_autovacuum, s.last_vacuum), \n        interval '1000 days') > make_interval(days => {vacuum_days})))\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_no_cluster_gist",
+        title="Нет CLUSTER по GiST",
+        summary="Таблица не кластеризована по пространственному индексу.",
+        description=(
+            "Проверка ищет таблицы с GiST-индексом по геометрии, который не "
+            "помечен как кластерный (pg_index.indisclustered). После CLUSTER строки "
+            "лежат в порядке индекса, и выборка по рамке читает несколько страниц "
+            "подряд вместо сотен разбросанных: отрисовка карты и фильтры по bbox "
+            "идут заметно быстрее. Признак сбрасывается после VACUUM FULL и "
+            "пересоздания таблицы."
+        ),
+        fix=(
+            "Кластеризовать таблицу по индексу: CLUSTER <схема>.<таблица> "
+            "USING <gist-индекс>; на большой таблице без блокировки — pg_repack "
+            "--table ... --order-by geom."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_index i \n  JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid \n  JOIN pg_catalog.pg_am am ON am.oid = ic.relam \n  JOIN pg_catalog.pg_class c ON c.oid = i.indrelid \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND am.amname = 'gist' AND NOT i.indisclustered\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_index_bloat",
+        title="Раздутые индексы",
+        summary="Индексы по размеру превышают порог от объёма данных.",
+        description=(
+            "Проверка сравнивает размер каждого индекса с объёмом данных "
+            "таблицы (pg_relation_size) и помечает индексы больше порога из "
+            "настроек — по умолчанию 100 % от данных. Таблицы меньше 1 МБ "
+            "пропускаются: на них индекс всегда больше самих данных. Индексы растут от частых "
+            "UPDATE и DELETE: освободившееся место не возвращается, и каждый поиск "
+            "читает пустые страницы. Оценка по размеру не требует расширения "
+            "pgstattuple; точную карту листьев даёт SELECT * FROM "
+            "pgstatindex('<индекс>') из pgstattuple."
+        ),
+        fix=(
+            "Пересоздать индекс без блокировки: REINDEX INDEX CONCURRENTLY "
+            "<индекс> или pg_repack --table ... ."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_index i \n  JOIN pg_catalog.pg_class c ON c.oid = i.indrelid \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND pg_relation_size(i.indrelid) > {index_bloat_min_bytes} \n    AND pg_relation_size(i.indexrelid) * 100 > \n        pg_relation_size(i.indrelid) * {index_bloat_ratio}\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="no_primary_key",
+        title="Нет первичного ключа",
+        summary="У таблицы нет ограничения PRIMARY KEY.",
+        description=(
+            "Каталог показывает, что первичного ключа нет. Такую таблицу нельзя "
+            "корректно редактировать в QGIS: слой открывается только на чтение, "
+            "потому что редактору нечем однозначно указать строку. Кроме того, "
+            "ничто не мешает появлению полных дублей. Проверка мгновенная, "
+            "данные не читаются."
+        ),
+        fix=(
+            "Добавить первичный ключ: ALTER TABLE ... ADD PRIMARY KEY (id) или "
+            "создать столбец-идентификатор (GENERATED ALWAYS AS IDENTITY)."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS ("
+            "  SELECT 1 FROM pg_catalog.pg_class c "
+            "  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} "
+            "    AND NOT EXISTS ("
+            "      SELECT 1 FROM pg_catalog.pg_index i "
+            "      WHERE i.indrelid = c.oid AND i.indisprimary"
+            "    )"
+            ") THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_unlogged",
+        title="UNLOGGED-таблица",
+        summary="Таблица создана как UNLOGGED — теряется при сбое сервера.",
+        description=(
+            "Проверка ищет таблицы с pg_class.relpersistence = 'u'. В UNLOGGED-таблицу "
+            "не пишется журнал WAL: вставка идёт быстрее, но при аварийном завершении "
+            "сервера PostgreSQL очищает такую таблицу, а потоковая репликация её не "
+            "переносит. Для рабочего слоя это потеря данных, поэтому UNLOGGED годятся "
+            "только для временных копий и кэша."
+        ),
+        fix=(
+            "Перевести в обычную таблицу: ALTER TABLE <схема>.<таблица> SET LOGGED — "
+            "переписывает таблицу и блокирует запись на время операции."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_class c \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND c.relpersistence = 'u'\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_unused_indexes",
+        title="Неиспользуемые индексы",
+        summary="Индекс ни разу не использовался (idx_scan = 0).",
+        description=(
+            "Проверка смотрит в pg_stat_user_indexes: индекс с idx_scan = 0 с момента "
+            "сброса статистики никем не читался. Каждая вставка, обновление и удаление "
+            "поддерживает такой индекс, он занимает место и замедляет запись, а поиск "
+            "его не использует. Индексы, поддерживающие ограничения PRIMARY KEY и "
+            "UNIQUE, из проверки исключены. Если статистика сбрасывалась недавно "
+            "(pg_stat_reset), ноль может быть временным — проверьте на периоде работы."
+        ),
+        fix=(
+            "Удалить индекс без блокировки: DROP INDEX CONCURRENTLY <схема>.<индекс>."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_stat_user_indexes s \n  JOIN pg_catalog.pg_class c ON c.oid = s.relid \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND s.idx_scan = 0 \n    AND NOT EXISTS (\n      SELECT 1 FROM pg_catalog.pg_constraint con \n      WHERE con.conindid = s.indexrelid\n    )\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_duplicate_indexes",
+        title="Дублирующиеся индексы",
+        summary="Два индекса построены на одинаковых столбцах.",
+        description=(
+            "Проверка сравнивает pg_index: если у двух индексов одной таблицы совпадают "
+            "столбцы (indkey) и классы операторов (indclass), это дубликаты. Планировщик "
+            "использует только один из них, а место и нагрузку на запись платят оба. "
+            "Обычно так остаётся после ручного CREATE INDEX по уже проиндексированному "
+            "столбцу или после смены типа индекса."
+        ),
+        fix=(
+            "Оставить один индекс, остальные удалить: DROP INDEX CONCURRENTLY <лишний>."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_index a \n  JOIN pg_catalog.pg_index b \n    ON a.indrelid = b.indrelid \n   AND a.indexrelid < b.indexrelid \n   AND a.indkey = b.indkey \n   AND a.indclass = b.indclass \n  JOIN pg_catalog.pg_class c ON c.oid = a.indrelid \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit}\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_old_postgis",
+        title="Устаревший PostGIS",
+        summary="Версия PostGIS ниже 3.4.",
+        description=(
+            "Проверка сверяет версию расширения из pg_extension.extversion с 3.4. "
+            "Старые версии не получают исправлений ошибок и уязвимостей, а часть функций "
+            "недоступна: ST_IsValidData, ST_CoverageInvalidEdges, ускоренные агрегации. "
+            "Проверка показывается только для таблиц с геометрией; если PostGIS в базе не "
+            "установлен, проблемой не считается."
+        ),
+        fix=(
+            "Обновить расширение: ALTER EXTENSION postgis UPDATE TO '<версия>'."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_extension e \n  WHERE e.extname = 'postgis' \n    AND string_to_array(\n          substring(e.extversion from '^[0-9]+\\.[0-9]+'), '.')::int[] < ARRAY[3, 4]\n) AND EXISTS (\n  SELECT 1 FROM pg_catalog.pg_attribute a \n  JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND a.attnum > 0 AND NOT a.attisdropped \n    AND t.typname IN ('geometry', 'geography')\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_long_transactions",
+        title="Долгие транзакции",
+        summary="Транзакция держит блокировку таблицы дольше порога.",
+        description=(
+            "Проверка связана pg_stat_activity и pg_locks: ищет транзакцию, у которой "
+            "xact_start старше порога из настроек — по умолчанию 5 минут, — и которая "
+            "держит блокировку этой таблицы. Долгая транзакция не даёт VACUUM очистить "
+            "мёртвые строки, блокирует ALTER TABLE и правку слоя в QGIS, и таблица пухнет "
+            "на глазах. Даже простаивающая транзакция (idle in transaction) держит "
+            "блокировки до конца."
+        ),
+        fix=(
+            "Найти и завершить сессию: SELECT pg_terminate_backend(pid) FROM "
+            "pg_stat_activity WHERE pid = <pid>, — или дождаться конца транзакции."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_stat_activity a \n  JOIN pg_catalog.pg_locks l ON l.pid = a.pid \n  JOIN pg_catalog.pg_class c ON c.oid = l.relation \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND a.pid <> pg_backend_pid() \n    AND a.xact_start IS NOT NULL \n    AND now() - a.xact_start > make_interval(mins => {long_tx_minutes})\n) THEN 1 ELSE 0 END"
+        ),
+    ),
 ]
 
 
@@ -1684,6 +2452,9 @@ def check_by_key(key: str):
     for check in ATTRIBUTE_CHECKS:
         if check.key == key:
             return check
+    for check in POSTGRES_CHECKS:
+        if check.key == key:
+            return check
     return None
 
 
@@ -1711,6 +2482,12 @@ def build_catalog_sql(
         geom_lit=_sql_literal(table.geom_column or "geom"),
         stale_days=int(thresholds.get("stale_days", 30)),
         dead_ratio=int(thresholds.get("dead_tuple_ratio", 20)),
+        vacuum_days=int(thresholds.get("vacuum_days", 7)),
+        index_bloat_ratio=int(thresholds.get("index_bloat_ratio", 100)),
+        index_bloat_min_bytes=int(
+            thresholds.get("index_bloat_min_bytes", 1048576)
+        ),
+        long_tx_minutes=int(thresholds.get("long_tx_minutes", 5)),
     )
 
 
@@ -1763,6 +2540,8 @@ def build_sql(
         spread_parts_geographic=int(
             thresholds.get("spread_parts_geographic", 100000)
         ),
+        outlier_sigma=float(thresholds.get("outlier_sigma", 3)),
+        max_holes=int(thresholds.get("max_holes", 10)),
     )
 
 
@@ -1820,6 +2599,8 @@ def build_filter(
             spread_parts_geographic=int(
                 thresholds.get("spread_parts_geographic", 100000)
             ),
+            outlier_sigma=float(thresholds.get("outlier_sigma", 3)),
+            max_holes=int(thresholds.get("max_holes", 10)),
         )
 
     if check.from_catalog:
@@ -2095,6 +2876,10 @@ def build_attribute_sql(
     columns: Sequence[Tuple[str, str]],
     reference: Optional[Sequence[str]] = None,
     patterns: Optional[dict] = None,
+    ranges: Optional[dict] = None,
+    pairs: Optional[Sequence[Tuple[str, str]]] = None,
+    thresholds: Optional[dict] = None,
+    similarity_kind: str = "",
 ) -> Optional[str]:
     """Собрать SQL проверки атрибутов; None — проверка не применима."""
 
@@ -2105,6 +2890,59 @@ def build_attribute_sql(
     ]
     if not usable:
         return None
+
+    if check.uses_ranges:
+        if ranges is None:
+            ranges = load_field_ranges()
+        wildcard = ranges.get("*")
+        conditions = []
+        for name, _kind in usable:
+            limits = ranges.get(name) or wildcard
+            if limits and (limits[0] is not None or limits[1] is not None):
+                tests = []
+                if limits[0] is not None:
+                    tests.append("{c} < {lim}".format(
+                        c=quote_ident(name), lim=float(limits[0])
+                    ))
+                if limits[1] is not None:
+                    tests.append("{c} > {lim}".format(
+                        c=quote_ident(name), lim=float(limits[1])
+                    ))
+                conditions.append("({})".format(" OR ".join(tests)))
+            else:
+                conditions.append("{c} < 0".format(c=quote_ident(name)))
+        if not conditions:
+            return None
+        return (
+            "SELECT count(*) FROM {table} WHERE "  # nosec B608 - только кавыченные идентификаторы и константы
+            + " OR ".join(conditions)
+        ).format(table=table.qualified)
+
+    if check.uses_pairs:
+        if pairs is None:
+            pairs = load_date_pairs()
+        known = {name for name, _kind in columns}
+        conditions = []
+        for start, end in pairs:
+            if start in known and end in known:
+                conditions.append(
+                    "({s} IS NOT NULL AND {e} IS NOT NULL AND {e} < {s})".format(
+                        s=quote_ident(start), e=quote_ident(end)
+                    )
+                )
+        if not conditions:
+            return None
+        return (
+            "SELECT count(*) FROM {table} WHERE "  # nosec B608 - только кавыченные идентификаторы и константы
+            + " OR ".join(conditions)
+        ).format(table=table.qualified)
+
+    similarity_sql = "0.6"
+    if check.uses_similarity:
+        if thresholds is None:
+            thresholds = load_thresholds()
+        percent = int(thresholds.get("similarity_percent", 60))
+        similarity_sql = "{:.2f}".format(max(1, min(100, percent)) / 100.0)
 
     values_sql = ""
     if check.uses_reference:
@@ -2136,6 +2974,8 @@ def build_attribute_sql(
             pattern = (patterns or {}).get(column) or (patterns or {}).get("*", "")
             literal = _sql_literal(pattern).replace("{", "{{").replace("}", "}}")
             text = text.replace("{pattern}", literal)
+        if check.uses_similarity:
+            text = text.replace("{similarity}", similarity_sql)
         return text.format(
             col=quote_ident(column),
             table=table.qualified,
@@ -2156,9 +2996,17 @@ def build_attribute_sql(
             return None
         return render_sql(COUNT_DUPLICATES_SQL, union=union)
 
+    template = check.condition
+    if (
+        check.uses_similarity
+        and similarity_kind == "levenshtein"
+        and check.condition_alt
+    ):
+        template = check.condition_alt
+
     if check.mode == MODE_PER_COLUMN:
         parts = [
-            "(" + render(check.condition, name) + ")" for name, _kind in usable
+            "(" + render(template, name) + ")" for name, _kind in usable
         ]
         # Каждый блок считает одно число, поэтому колонка результата получает
         # общее имя c — иначе sum() не к чему привязать.
@@ -2185,12 +3033,44 @@ def build_attribute_sql(
         ).format(table=table.qualified)
 
     conditions = " OR ".join(
-        "(" + render(check.condition, name) + ")" for name, _kind in usable
+        "(" + render(template, name) + ")" for name, _kind in usable
     )
     return "SELECT count(*) FROM {table} WHERE {conditions}".format(  # nosec B608 - только кавыченные идентификаторы и константы
         table=table.qualified,
         conditions=conditions,
     )
+
+
+def has_extension(db, name: str) -> bool:
+    """Установлено ли расширение в текущей базе."""
+
+    query = QSqlQuery(db)
+    if not query.exec(
+        "SELECT 1 FROM pg_catalog.pg_extension WHERE extname = {lit}".format(
+            lit=_sql_literal(name)
+        )
+    ):
+        return False
+    return bool(query.next())
+
+
+def similarity_mode(db) -> str:
+    """Чем сравнивать строки: триграммами pg_trgm или растоянием Левенштейна.
+
+    На Windows pg_trgm не считает кириллицу словами и возвращает пустые
+    триграммы, тогда similarity всегда 0. В этом случае берём levenshtein
+    из fuzzystrmatch. Пустая строка — ни одного расширения не установлено.
+    """
+
+    if has_extension(db, "pg_trgm"):
+        query = QSqlQuery(db)
+        if query.exec("SELECT show_trgm('абв')::text") and query.next():
+            trigrams = str(query.value(0) or "").strip("{}")
+            if trigrams:
+                return "trgm"
+    if has_extension(db, "fuzzystrmatch"):
+        return "levenshtein"
+    return ""
 
 
 def run_attribute_check(
@@ -2200,10 +3080,20 @@ def run_attribute_check(
     columns: Sequence[Tuple[str, str]],
     reference: Optional[Sequence[str]] = None,
     patterns: Optional[dict] = None,
+    ranges: Optional[dict] = None,
+    pairs: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> Optional[int]:
     """Выполнить проверку атрибутов и вернуть число проблемных объектов."""
 
-    sql = build_attribute_sql(check, table, columns, reference, patterns)
+    mode = ""
+    if check.uses_similarity:
+        mode = similarity_mode(db)
+        if not mode:
+            # Ни pg_trgm, ни fuzzystrmatch: сравнивать нечем, проверка неприменима.
+            return None
+    sql = build_attribute_sql(
+        check, table, columns, reference, patterns, ranges, pairs, None, mode
+    )
     if sql is None:
         return None
     query = QSqlQuery(db)
@@ -2255,6 +3145,8 @@ class AttributeTask(QThread):
             # последовательно, а настройки меняются редко.
             reference = load_reference_values()
             patterns = load_field_patterns()
+            ranges = load_field_ranges()
+            pairs = load_date_pairs()
             for check in self._checks:
                 if self._cancel_requested:
                     self.finished_all.emit(True, "")
@@ -2270,7 +3162,8 @@ class AttributeTask(QThread):
                     try:
                         columns = fetch_attribute_columns(db, table)
                         count = run_attribute_check(
-                            db, table, check, columns, reference, patterns
+                            db, table, check, columns, reference, patterns,
+                            ranges, pairs
                         )
                         if check.mode == MODE_DUPLICATES and count:
                             details = duplicate_details(db, table, columns)

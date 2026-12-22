@@ -162,7 +162,63 @@ VIEW_SQL = {
 }
 
 
-def fetch_spatial_tables(db, schemas: Optional[List[str]] = None) -> List[SpatialTable]:
+# Все таблицы соединения без привязки к геометрии: техническая вкладка
+# «Postgres» проверяет индексы, последовательности и vacuum у любой таблицы.
+# Запрос — константа, ни одного имени извне сюда не подставляется.
+TABLES_SQL = (
+    "SELECT n.nspname, c.relname, "
+    "COALESCE(c.reltuples, 0)::bigint AS estimated, "
+    "COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '') "
+    "FROM pg_catalog.pg_class c "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE c.relkind IN ('r', 'p') "
+    "  AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+    "  AND n.nspname NOT LIKE 'pg\\_toast%' "
+    "  AND pg_catalog.has_table_privilege(c.oid, 'SELECT') "
+    "ORDER BY 1, 2"
+)
+
+
+def fetch_tables(db, schemas: Optional[List[str]] = None) -> List[SpatialTable]:
+    """Получить список всех таблиц соединения, без требования геометрии.
+
+    Проверки вкладки «Postgres» работают по каталогу и годятся любой таблице,
+    поэтому им нужен полный список, а не только пространственные слои.
+    """
+
+    rows: List[SpatialTable] = []
+    wanted = set(schemas) if schemas else None
+    query = QSqlQuery(db)
+    query.prepare(TABLES_SQL)
+    if not query.exec():
+        return rows
+    while query.next():
+        schema = str(query.value(0) or "")
+        name = str(query.value(1) or "")
+        if wanted is not None and schema not in wanted:
+            continue
+        try:
+            estimated = int(query.value(2) or 0)
+        except (TypeError, ValueError):
+            estimated = 0
+        rows.append(
+            SpatialTable(
+                schema=schema,
+                name=name,
+                geom_column="",
+                geom_type="",
+                srid=None,
+                estimated_rows=max(0, estimated),
+                has_geometry=False,
+                comment=str(query.value(3) or "").strip(),
+            )
+        )
+    return rows
+
+
+def fetch_spatial_tables(
+    db, schemas: Optional[List[str]] = None
+) -> List[SpatialTable]:
     """Получить список пространственных таблиц из PostGIS.
 
     Args:
