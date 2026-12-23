@@ -3,6 +3,15 @@
 All notable changes to the ZGeo-PG QGIS plugin are documented in this file.
 Entries are written in English, newest first, and match the version in `metadata.txt`.
 
+## [0.59.1] - 2026-12-22
+
+### Fixed
+
+- Bandit (B608) reported a possible SQL injection vector in `quality.py`:
+  `has_extension()` built the `pg_extension` lookup with `str.format()`. The
+  query is now a constant and the extension name is a bound parameter, so the
+  scan reports no issues.
+
 ## [0.59.0] - 2026-12-22
 
 ### Added

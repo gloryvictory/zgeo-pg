@@ -3042,20 +3042,24 @@ def build_attribute_sql(
 
 
 def has_extension(db, name: str) -> bool:
-    """Установлено ли расширение в текущей базе."""
+    """Установлено ли расширение в текущей базе.
+
+    Запрос — константа, имя расширения передаётся связанным параметром.
+    """
 
     query = QSqlQuery(db)
-    if not query.exec(
-        "SELECT 1 FROM pg_catalog.pg_extension WHERE extname = {lit}".format(
-            lit=_sql_literal(name)
-        )
+    if not query.prepare(
+        "SELECT 1 FROM pg_catalog.pg_extension WHERE extname = ?"
     ):
+        return False
+    query.addBindValue(str(name))
+    if not query.exec():
         return False
     return bool(query.next())
 
 
 def similarity_mode(db) -> str:
-    """Чем сравнивать строки: триграммами pg_trgm или растоянием Левенштейна.
+    """Чем сравнивать строки: триграммами pg_trgm или расстоянием Левенштейна.
 
     На Windows pg_trgm не считает кириллицу словами и возвращает пустые
     триграммы, тогда similarity всегда 0. В этом случае берём levenshtein
