@@ -68,6 +68,31 @@ THRESHOLD_DEFAULTS = {
     "similarity_percent": 60,
     # Долгая транзакция, держащая блокировку таблицы, в минутах.
     "long_tx_minutes": 5,
+    # Сколько знаков после запятой допускается у числового поля.
+    "max_decimals": 2,
+    # Допуск короткого сегмента (в единицах СК слоя и в метрах для 4326).
+    "min_segment": 1,
+    "min_segment_geographic": 1,
+    # Минимальный угол между сегментами в градусах (шипы и острые углы).
+    "min_angle": 1,
+    # Плотность вершин: максимум вершин на единицу длины и площади.
+    "max_density_line": 10,
+    "max_density_area": 10,
+    # Доля площади полигона, выше которой дыра считается слишком большой, %.
+    "hole_share": 50,
+    # Допустимый диапазон высот Z.
+    "z_min": -500,
+    "z_max": 9000,
+    # Допуск разрыва между концом линии и соседней линией (узлы сети).
+    "node_gap": 1,
+    "node_gap_geographic": 1,
+    # Сколько партиций у одной таблицы считается нормой.
+    "max_partitions": 100,
+    # Сколько столбцов в таблице считается нормой.
+    "max_columns": 100,
+    # Минимальная площадь щели между соседними полигонами.
+    "gap_area": 1,
+    "gap_area_geographic": 100,
     # Сколько сигм от среднего считается выбросом (размер и удалённость).
     "outlier_sigma": 3,
     # Сколько дыр в полигоне считается аномалией.
@@ -232,6 +257,217 @@ def save_date_pairs(text: str) -> None:
     QSettings().setValue(DATE_PAIR_KEY, str(text or ""))
 
 
+SELF_REF_KEY = THRESHOLD_KEY + "/self_refs"
+REF_LINK_KEY = THRESHOLD_KEY + "/ref_links"
+KEY_SET_KEY = THRESHOLD_KEY + "/key_columns"
+COPY_PAIR_KEY = THRESHOLD_KEY + "/copy_pairs"
+SCRIPT_KEY = THRESHOLD_KEY + "/script_columns"
+
+
+def parse_self_refs(text: str) -> List[Tuple[str, str]]:
+    """Разобрать пары «ключ | родитель» для проверки циклов."""
+
+    pairs: List[Tuple[str, str]] = []
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        key, parent = line.split("|", 1)
+        key = key.strip()
+        parent = parent.strip()
+        if key and parent:
+            pairs.append((key, parent))
+    return pairs
+
+
+def load_self_refs() -> List[Tuple[str, str]]:
+    """Пары «ключ | родитель» из настроек."""
+
+    return parse_self_refs(QSettings().value(SELF_REF_KEY, ""))
+
+
+def save_self_refs(text: str) -> None:
+    """Сохранить пары «ключ | родитель» в настройках."""
+
+    QSettings().setValue(SELF_REF_KEY, str(text or ""))
+
+
+def parse_ref_links(text: str) -> List[Tuple[str, str, str, str]]:
+    """Разобрать внешние ссылки: «колонка | схема.таблица.колонка»."""
+
+    links: List[Tuple[str, str, str, str]] = []
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        left, right = line.split("|", 1)
+        column = left.strip()
+        parts = right.strip().split(".")
+        if not column:
+            continue
+        if len(parts) == 3 and all(part.strip() for part in parts):
+            schema, table, ref_column = (part.strip() for part in parts)
+            links.append((column, schema, table, ref_column))
+        elif len(parts) == 2 and all(part.strip() for part in parts):
+            table, ref_column = (part.strip() for part in parts)
+            links.append((column, "public", table, ref_column))
+    return links
+
+
+def load_ref_links() -> List[Tuple[str, str, str, str]]:
+    """Внешние ссылки из настроек."""
+
+    return parse_ref_links(QSettings().value(REF_LINK_KEY, ""))
+
+
+def save_ref_links(text: str) -> None:
+    """Сохранить внешние ссылки в настройках."""
+
+    QSettings().setValue(REF_LINK_KEY, str(text or ""))
+
+
+def parse_key_sets(text: str) -> List[List[str]]:
+    """Разобрать наборы ключевых колонок: одна строка — одна группа через запятую."""
+
+    sets: List[List[str]] = []
+    for line in str(text or "").splitlines():
+        columns = [part.strip() for part in line.split(",") if part.strip()]
+        if columns:
+            sets.append(columns)
+    return sets
+
+
+def load_key_sets() -> List[List[str]]:
+    """Наборы ключевых колонок из настроек."""
+
+    return parse_key_sets(QSettings().value(KEY_SET_KEY, ""))
+
+
+def save_key_sets(text: str) -> None:
+    """Сохранить наборы ключевых колонок в настройках."""
+
+    QSettings().setValue(KEY_SET_KEY, str(text or ""))
+
+
+def parse_copy_pairs(text: str) -> List[Tuple[str, str]]:
+    """Разобрать пары полей-копий: «колонка1 | колонка2»."""
+
+    pairs: List[Tuple[str, str]] = []
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        first, second = line.split("|", 1)
+        first = first.strip()
+        second = second.strip()
+        if first and second:
+            pairs.append((first, second))
+    return pairs
+
+
+def load_copy_pairs() -> List[Tuple[str, str]]:
+    """Пары полей-копий из настроек."""
+
+    return parse_copy_pairs(QSettings().value(COPY_PAIR_KEY, ""))
+
+
+def save_copy_pairs(text: str) -> None:
+    """Сохранить пары полей-копий в настройках."""
+
+    QSettings().setValue(COPY_PAIR_KEY, str(text or ""))
+
+
+def parse_script_columns(text: str) -> dict:
+    """Разобрать ожидаемый алфавит поля: «колонка | cyrillic» или «| latin»."""
+
+    columns = {}
+    for line in str(text or "").splitlines():
+        if "|" not in line:
+            continue
+        name, script = line.split("|", 1)
+        name = name.strip()
+        script = script.strip().lower()
+        if not name:
+            continue
+        if script in ("cyr", "cyrillic", "кириллица", "кир"):
+            columns[name] = "cyrillic"
+        elif script in ("lat", "latin", "латиница", "лат"):
+            columns[name] = "latin"
+    return columns
+
+
+def load_script_columns() -> dict:
+    """Ожидаемый алфавит полей из настроек."""
+
+    return parse_script_columns(QSettings().value(SCRIPT_KEY, ""))
+
+
+def save_script_columns(text: str) -> None:
+    """Сохранить ожидаемый алфавит полей в настройках."""
+
+    QSettings().setValue(SCRIPT_KEY, str(text or ""))
+
+
+TERRITORY_KEY = THRESHOLD_KEY + "/reference_territory"
+
+
+def parse_territory(text: str) -> Optional[Tuple[str, str, str]]:
+    """Разобрать эталонную территорию: «схема.таблица.колонка»."""
+
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = [part.strip().strip('"') for part in line.split(".")]
+        if len(parts) == 3 and all(parts):
+            return parts[0], parts[1], parts[2]
+    return None
+
+
+def load_territory() -> Optional[Tuple[str, str, str]]:
+    """Эталонная территория из настроек."""
+
+    return parse_territory(QSettings().value(TERRITORY_KEY, ""))
+
+
+def save_territory(text: str) -> None:
+    """Сохранить эталонную территорию в настройках."""
+
+    QSettings().setValue(TERRITORY_KEY, str(text or ""))
+
+
+GEOMETRY_ATTR_KEY = THRESHOLD_KEY + "/geometry_attr_map"
+
+
+def parse_geometry_attr_map(text: str) -> List[Tuple[str, str, List[str]]]:
+    """Разобрать карту «колонка | значение | ожидаемый тип геометрии».
+
+    В третьем поле можно перечислить несколько типов через запятую,
+    например POLYGON, MULTIPOLYGON.
+    """
+
+    mapping: List[Tuple[str, str, List[str]]] = []
+    for line in str(text or "").splitlines():
+        parts = line.split("|")
+        if len(parts) < 3:
+            continue
+        column = parts[0].strip()
+        value = parts[1].strip()
+        types = [part.strip().upper() for part in parts[2].split(",") if part.strip()]
+        if column and types:
+            mapping.append((column, value, types))
+    return mapping
+
+
+def load_geometry_attr_map() -> List[Tuple[str, str, List[str]]]:
+    """Карта соответствия атрибута и типа геометрии из настроек."""
+
+    return parse_geometry_attr_map(QSettings().value(GEOMETRY_ATTR_KEY, ""))
+
+
+def save_geometry_attr_map(text: str) -> None:
+    """Сохранить карту соответствия атрибута и типа геометрии."""
+
+    QSettings().setValue(GEOMETRY_ATTR_KEY, str(text or ""))
+
+
 @dataclass(frozen=True)
 class QualityCheck:
     """Описание одной проверки качества данных."""
@@ -258,6 +494,10 @@ class QualityCheck:
     filter_sql: Optional[str] = None
     # Вариант условия для географических данных (пороги в метрах).
     filter_sql_geographic: Optional[str] = None
+    # Проверка сверяет объекты с эталонной территорией из настроек.
+    uses_territory: bool = False
+    # Условие содержит {attr_conditions} — карта «атрибут | значение | тип».
+    uses_attr_geometry: bool = False
 
 
 QUALITY_CHECKS: List[QualityCheck] = [
@@ -1589,6 +1829,427 @@ QUALITY_CHECKS: List[QualityCheck] = [
             "  AND ST_NumInteriorRings(ST_GeometryN({geom}, 1)) > {max_holes}"
         ),
     ),
+    QualityCheck(
+        key="short_segments",
+        title="Короткие сегменты",
+        summary="Соседние вершины ближе допуска — дрожащая оцифровка.",
+        description=(
+            "Проверка разворачивает геометрию в точки (ST_DumpPoints) и сравнивает соседние вершины: если расстояние между ними меньше допуска из настроек — по умолчанию 1 единица, для географических данных 1 метр, — сегмент считается микроскопическим. Так выглядит оцифровка рукой, импорт с лишними точками и результат усреднения координат: объект тяжелеет, упрощение искажает форму, а топологические операции дают мелкие артефакты."
+        ),
+        fix=(
+            "Убрать лишние вершины: ST_RemoveRepeatedPoints(geom, <допуск>) или ST_SnapToGrid(geom, <допуск>), затем проверить ST_IsValid."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND EXISTS (\n"
+            "    SELECT 1 FROM (\n"
+            "      SELECT pt, lead(pt) OVER (PARTITION BY part ORDER BY p) AS next_pt\n"
+            "      FROM (\n"
+            "        SELECT\n"
+            "          (dp).geom AS pt,\n"
+            "          CASE WHEN array_length((dp).path, 1) = 1 THEN 0 ELSE (dp).path[1] END AS part,\n"
+            "          (dp).path AS p\n"
+            "        FROM ST_DumpPoints({geom}) AS dp\n"
+            "      ) pts\n"
+            "    ) s\n"
+            "    WHERE s.next_pt IS NOT NULL\n"
+            "      AND ST_Distance(s.pt, s.next_pt) < {min_segment}\n"
+            "  )\n"
+        ),
+        sql_geographic=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND EXISTS (\n"
+            "    SELECT 1 FROM (\n"
+            "      SELECT pt, lead(pt) OVER (PARTITION BY part ORDER BY p) AS next_pt\n"
+            "      FROM (\n"
+            "        SELECT\n"
+            "          (dp).geom AS pt,\n"
+            "          CASE WHEN array_length((dp).path, 1) = 1 THEN 0 ELSE (dp).path[1] END AS part,\n"
+            "          (dp).path AS p\n"
+            "        FROM ST_DumpPoints({geom}) AS dp\n"
+            "      ) pts\n"
+            "    ) s\n"
+            "    WHERE s.next_pt IS NOT NULL\n"
+            "      AND ST_Distance(s.pt::geography, s.next_pt::geography) < {min_segment_geographic}\n"
+            "  )\n"
+        ),
+    ),
+    QualityCheck(
+        key="sharp_angles",
+        title="Острые углы и шипы",
+        summary="Угол между соседними сегментами почти нулевой — вырожденный контур.",
+        description=(
+            "Проверка идёт по вершинам (ST_DumpPoints) и для каждой тройки соседних точек считает угол между сегментами (ST_Angle): если он меньше порога из настроек — по умолчанию 1 градус, — это шип или острый излом. Такие вершины появляются при плохой оцифровке и склейке линий, портят упрощение, ломают буферы и заливку полигонов."
+        ),
+        fix=(
+            "Убрать шип или развернуть контур: удалить лишнюю вершину, ST_SimplifyPreserveTopology(geom, <допуск>) или поправить руками в редакторе QGIS."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND EXISTS (\n"
+            "    SELECT 1 FROM (\n"
+            "      SELECT pt,\n"
+            "             lag(pt) OVER (PARTITION BY part ORDER BY p) AS prev_pt,\n"
+            "             lead(pt) OVER (PARTITION BY part ORDER BY p) AS next_pt\n"
+            "      FROM (\n"
+            "        SELECT\n"
+            "          (dp).geom AS pt,\n"
+            "          CASE WHEN array_length((dp).path, 1) = 1 THEN 0 ELSE (dp).path[1] END AS part,\n"
+            "          (dp).path AS p\n"
+            "        FROM ST_DumpPoints({geom}) AS dp\n"
+            "      ) pts\n"
+            "    ) s\n"
+            "    WHERE s.prev_pt IS NOT NULL AND s.next_pt IS NOT NULL\n"
+            "      AND ST_Angle(s.prev_pt, s.pt, s.next_pt) < {min_angle} * pi() / 180.0\n"
+            "  )\n"
+        ),
+    ),
+    QualityCheck(
+        key="vertex_density",
+        title="Плотность вершин",
+        summary="Вершин на единицу длины или площади больше порога.",
+        description=(
+            "Проверка делит число вершин объекта (ST_NPoints) на его длину для линий и на площадь для полигонов и сравнивает с порогами из настроек — по умолчанию 10. Для географических данных длина и площадь считаются в единицах geography (метры и квадратные метры). Слишком плотная геометрия тяжело рисуется, медленно передаётся в QGIS и не переваривается упрощением."
+        ),
+        fix=(
+            "Упростить или пересобрать геометрию: ST_SimplifyPreserveTopology(geom, <допуск>) или ST_SnapToGrid(geom, <допуск>)."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND (\n"
+            "    (GeometryType({geom}) IN ('LINESTRING', 'MULTILINESTRING')\n"
+            "      AND ST_Length({geom}) > 0\n"
+            "      AND ST_NPoints({geom})::double precision / ST_Length({geom}) > {max_density_line})\n"
+            "    OR\n"
+            "    (GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "      AND ST_Area({geom}) > 0\n"
+            "      AND ST_NPoints({geom})::double precision / ST_Area({geom}) > {max_density_area})\n"
+            "  )\n"
+        ),
+        sql_geographic=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND (\n"
+            "    (GeometryType({geom}) IN ('LINESTRING', 'MULTILINESTRING')\n"
+            "      AND ST_Length({geom}::geography) > 0\n"
+            "      AND ST_NPoints({geom})::double precision / ST_Length({geom}::geography) > {max_density_line})\n"
+            "    OR\n"
+            "    (GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "      AND ST_Area({geom}::geography) > 0\n"
+            "      AND ST_NPoints({geom})::double precision / ST_Area({geom}::geography) > {max_density_area})\n"
+            "  )\n"
+        ),
+    ),
+    QualityCheck(
+        key="giant_holes",
+        title="Дыры больше половины объекта",
+        summary="Площадь дыры больше заданной доли площади полигона.",
+        description=(
+            "Проверка разбирает внутренние кольца полигонов (ST_DumpRings) и сравнивает площадь каждой дыры с площадью объекта: если дыра больше доли из настроек — по умолчанию 50 %, — полигон считается вывернутым или обрезанным. Обычно так остаются контуры субъектов и участков после вычитания другого слоя: дыра съедает почти весь объект, поэтому площадь объекта считается меньше настоящей."
+        ),
+        fix=(
+            "Проверить дыру на карте и залить её, если она не нужна: ST_MakePolygon(ST_ExteriorRing(geom)) — или пересобрать объект."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table} t\n"
+            "WHERE t.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(t.{geom_col})\n"
+            "  AND GeometryType(t.{geom_col}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "  AND EXISTS (\n"
+            "    SELECT 1 FROM ST_Dump(t.{geom_col}) AS d,\n"
+            "                 LATERAL ST_DumpRings(d.geom) AS r\n"
+            "    WHERE r.path[1] > 0\n"
+            "      AND ST_Area(r.geom) > ST_Area(d.geom) * {hole_share} / 100.0\n"
+            "  )\n"
+        ),
+        filter_sql=(
+            "GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON') AND EXISTS (\n"
+            "  SELECT 1 FROM ST_Dump({geom}) AS d, LATERAL ST_DumpRings(d.geom) AS r\n"
+            "  WHERE r.path[1] > 0\n"
+            "    AND ST_Area(r.geom) > ST_Area(d.geom) * {hole_share} / 100.0\n"
+            ")"
+        ),
+    ),
+    QualityCheck(
+        key="z_range",
+        title="Z вне диапазона",
+        summary="Высота вершины меньше минимума или больше максимума из настроек.",
+        description=(
+            "Проверка смотрит на объекты с координатой Z (ST_Zmflag 2 или 3) и сравнивает ST_ZMin и ST_ZMax с диапазоном из настроек — по умолчанию от −500 до 9000 метров. Так попадаются опечатки в высотах, значения 0 вместо пропуска и выбросы после преобразований: объёмные модели ломаются, профили и расчёты уклонов врут."
+        ),
+        fix=(
+            "Проверить высоты и исправить выбросы: UPDATE ... SET geom = ST_SetSRID(geom, <SRID>) или перезалить геометрию с настоящими Z."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND ST_Zmflag({geom}) IN (2, 3)\n"
+            "  AND (ST_ZMin({geom}) < {z_min} OR ST_ZMax({geom}) > {z_max})\n"
+        ),
+    ),
+    QualityCheck(
+        key="outside_territory",
+        title="Объекты вне эталонной территории",
+        summary="Объект не пересекается с эталонной границей из настроек.",
+        description=(
+            "Проверка берёт эталонную территорию из окна «Пороги» (строка «схема.таблица.колонка», например public.territory.geom) и ищет объекты, которые её не пересекают. Обычно это куски данных из чужого района, ошибки координат и лишние объекты после импорта: они утягивают экстент слоя, «Приблизить к слою» показывает всю карту, а отчёты по площади района считают чужие объекты. Пока территория не задана, проверка не выполняется."
+        ),
+        fix=(
+            "Проверить объекты на карте и удалить или перенести их в нужный слой: SELECT * FROM ... WHERE NOT EXISTS (SELECT 1 FROM ref r WHERE ST_Intersects(r.geom, t.geom))."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {table}.{geom_col} IS NOT NULL\n"
+            "  AND NOT ST_IsEmpty({table}.{geom_col}::geometry)\n"
+            "  AND NOT EXISTS (\n"
+            "    SELECT 1 FROM {ref_table} r\n"
+            "    WHERE r.{ref_column} && {table}.{geom_col}::geometry\n"
+            "      AND ST_Intersects(r.{ref_column}, {table}.{geom_col}::geometry)\n"
+            "  )"
+        ),
+        filter_sql=(
+            "{table}.{geom_col} IS NOT NULL\n"
+            "  AND NOT ST_IsEmpty({table}.{geom_col}::geometry)\n"
+            "  AND NOT EXISTS (\n"
+            "    SELECT 1 FROM {ref_table} r\n"
+            "    WHERE r.{ref_column} && {table}.{geom_col}::geometry\n"
+            "      AND ST_Intersects(r.{ref_column}, {table}.{geom_col}::geometry)\n"
+            "  )"
+        ),
+        uses_territory=True,
+    ),
+    QualityCheck(
+        key="line_node_gap",
+        title="Линии без общего узла в пределах допуска",
+        summary="Конец линии почти касается соседней, но не соединён с ней.",
+        description=(
+            "Проверка ищет линии (LINESTRING), у которых начало или конец находятся от другой линии на расстоянии в пределах допуска из настроек — по умолчанию 1 единица, для 4326 1 метр, — но линии при этом не пересекаются. Это висячий узел сети: концы не сшиты, маршрутизация разрывается, а наложение даёт узкую щель. Проверка тяжёлая (каждая линия сверяется со слоем), поэтому по умолчанию выключена."
+        ),
+        fix=(
+            "Сшить линии: ST_Snap(a.geom, b.geom, <допуск>) или поправить конец в редакторе QGIS."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table} a\n"
+            "WHERE a.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(a.{geom_col})\n"
+            "  AND GeometryType(a.{geom_col}) = 'LINESTRING'\n"
+            "  AND EXISTS (\n"
+            "    SELECT 1 FROM {table} b\n"
+            "    WHERE b.ctid <> a.ctid\n"
+            "      AND b.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(b.{geom_col})\n"
+            "      AND NOT ST_Intersects(a.{geom_col}, b.{geom_col})\n"
+            "      AND (\n"
+            "        (ST_Distance(ST_StartPoint(a.{geom_col}), b.{geom_col}) > 0\n"
+            "          AND ST_Distance(ST_StartPoint(a.{geom_col}), b.{geom_col}) < {node_gap})\n"
+            "        OR\n"
+            "        (ST_Distance(ST_EndPoint(a.{geom_col}), b.{geom_col}) > 0\n"
+            "          AND ST_Distance(ST_EndPoint(a.{geom_col}), b.{geom_col}) < {node_gap})\n"
+            "      )\n"
+            "  )\n"
+        ),
+        sql_geographic=(
+            "SELECT count(*) FROM {table} a\n"
+            "WHERE a.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(a.{geom_col})\n"
+            "  AND GeometryType(a.{geom_col}) = 'LINESTRING'\n"
+            "  AND EXISTS (\n"
+            "    SELECT 1 FROM {table} b\n"
+            "    WHERE b.ctid <> a.ctid\n"
+            "      AND b.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(b.{geom_col})\n"
+            "      AND NOT ST_Intersects(a.{geom_col}, b.{geom_col})\n"
+            "      AND (\n"
+            "        (ST_Distance(ST_StartPoint(a.{geom_col})::geography, b.{geom_col}::geography) > 0\n"
+            "          AND ST_Distance(ST_StartPoint(a.{geom_col})::geography, b.{geom_col}::geography) < {node_gap_geographic})\n"
+            "        OR\n"
+            "        (ST_Distance(ST_EndPoint(a.{geom_col})::geography, b.{geom_col}::geography) > 0\n"
+            "          AND ST_Distance(ST_EndPoint(a.{geom_col})::geography, b.{geom_col}::geography) < {node_gap_geographic})\n"
+            "      )\n"
+            "  )\n"
+        ),
+        filter_sql=(
+            "GeometryType({geom}) = 'LINESTRING' AND EXISTS (\n"
+            "  SELECT 1 FROM {table} b\n"
+            "  WHERE b.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(b.{geom_col})\n"
+            "    AND NOT ST_Equals(b.{geom_col}, {table}.{geom_col}::geometry)\n"
+            "    AND NOT ST_Intersects(b.{geom_col}, {table}.{geom_col}::geometry)\n"
+            "    AND (\n"
+            "      (ST_Distance(ST_StartPoint({table}.{geom_col}::geometry), b.{geom_col}) > 0\n"
+            "        AND ST_Distance(ST_StartPoint({table}.{geom_col}::geometry), b.{geom_col}) < {node_gap})\n"
+            "      OR\n"
+            "      (ST_Distance(ST_EndPoint({table}.{geom_col}::geometry), b.{geom_col}) > 0\n"
+            "        AND ST_Distance(ST_EndPoint({table}.{geom_col}::geometry), b.{geom_col}) < {node_gap})\n"
+            "    )\n"
+            ")\n"
+        ),
+        filter_sql_geographic=(
+            "GeometryType({geom}) = 'LINESTRING' AND EXISTS (\n"
+            "  SELECT 1 FROM {table} b\n"
+            "  WHERE b.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(b.{geom_col})\n"
+            "    AND NOT ST_Equals(b.{geom_col}, {table}.{geom_col}::geometry)\n"
+            "    AND NOT ST_Intersects(b.{geom_col}, {table}.{geom_col}::geometry)\n"
+            "    AND (\n"
+            "      (ST_Distance(ST_StartPoint({table}.{geom_col}::geometry)::geography, b.{geom_col}::geography) > 0\n"
+            "        AND ST_Distance(ST_StartPoint({table}.{geom_col}::geometry)::geography, b.{geom_col}::geography) < {node_gap_geographic})\n"
+            "      OR\n"
+            "      (ST_Distance(ST_EndPoint({table}.{geom_col}::geometry)::geography, b.{geom_col}::geography) > 0\n"
+            "        AND ST_Distance(ST_EndPoint({table}.{geom_col}::geometry)::geography, b.{geom_col}::geography) < {node_gap_geographic})\n"
+            "    )\n"
+            ")\n"
+        ),
+        enabled_by_default=False,
+    ),
+    QualityCheck(
+        key="reversed_duplicate_lines",
+        title="Дубли линий в обратную сторону",
+        summary="Та же линия записана с обратным порядком вершин.",
+        description=(
+            "Проверка ищет пары линий одного слоя, которые совпадают как множества точек (ST_Equals), но записаны в другом порядке вершин (не ST_OrderingEquals). Обычная проверка дублей сравнивает WKB и такие пары не видит, а проверка «Почти дубли геометрий» отбрасывает их через ST_Equals. Обычно это дороги и реки, загруженные дважды из разных источников: на карте одна линия, а в таблице две записи, маршрутизация и сводки по длине удваиваются."
+        ),
+        fix=(
+            "Сравнить пары и удалить лишнюю запись: SELECT a.id, b.id FROM ... a JOIN ... b ON ST_Equals(a.geom, b.geom) AND NOT ST_OrderingEquals(a.geom, b.geom)."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table} a\n"
+            "WHERE a.{geom_col} IS NOT NULL AND NOT ST_IsEmpty(a.{geom_col}::geometry)\n"
+            "  AND GeometryType(a.{geom_col}::geometry) IN ('LINESTRING', 'MULTILINESTRING')\n"
+            "  AND EXISTS (\n"
+            "    SELECT 1 FROM {table} b\n"
+            "    WHERE b.ctid <> a.ctid\n"
+            "      AND b.{geom_col} && a.{geom_col}\n"
+            "      AND ST_Equals(a.{geom_col}::geometry, b.{geom_col}::geometry)\n"
+            "      AND NOT ST_OrderingEquals(a.{geom_col}::geometry, b.{geom_col}::geometry)\n"
+            "  )\n"
+        ),
+        filter_sql=(
+            "GeometryType({geom}) IN ('LINESTRING', 'MULTILINESTRING') AND EXISTS (\n"
+            "  SELECT 1 FROM {table} b\n"
+            "  WHERE b.{geom_col} && {table}.{geom_col}\n"
+            "    AND ST_Equals({table}.{geom_col}::geometry, b.{geom_col}::geometry)\n"
+            "    AND NOT ST_OrderingEquals({table}.{geom_col}::geometry, b.{geom_col}::geometry)\n"
+            ")\n"
+        ),
+        enabled_by_default=False,
+    ),
+    QualityCheck(
+        key="crossing_territory",
+        title="Объекты, выходящие за территорию",
+        summary="Объект выходит за эталонную границу из настроек.",
+        description=(
+            "Проверка берёт эталонную территорию из окна «Пороги» и ищет объекты, которые не покрываются ею целиком (NOT ST_CoveredBy). В отличие от «Объекты вне эталонной территории», где объект не пересекает границу вообще, здесь ловятся пересекающие границу объекты: часть внутри, часть снаружи. Так выглядят данные, обрезанные не по району, и объекты, которые соединили из разных источников. Пока территория не задана, проверка не выполняется."
+        ),
+        fix=(
+            "Проверить объекты на карте и обрезать или исправить их: ST_Intersection(geom, (SELECT ST_Union(ref) FROM ...)) или ручная правка."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {table}.{geom_col} IS NOT NULL\n"
+            "  AND NOT ST_IsEmpty({table}.{geom_col}::geometry)\n"
+            "  AND NOT ST_CoveredBy(\n"
+            "    {table}.{geom_col}::geometry,\n"
+            "    (SELECT ST_Union(r.{ref_column}::geometry) FROM {ref_table} r\n"
+            "     WHERE r.{ref_column} IS NOT NULL)\n"
+            "  )\n"
+        ),
+        uses_territory=True,
+    ),
+    QualityCheck(
+        key="non_finite_coordinates",
+        title="Координаты NaN / Infinity",
+        summary="В вершинах есть NaN или бесконечность.",
+        description=(
+            "Проверка разворачивает геометрию в точки (ST_DumpPoints) и ищет координаты NaN и бесконечность (abs(X/Y) > 1e308). Такие числа появляются от деления на ноль, неудачных преобразований координат и считаются «числами» для части форматов, но ломают расчёты расстояний, площадей и границ слоя: объект может пропасть с карты или увести экстент в бесконечность."
+        ),
+        fix=(
+            "Удалить или перезалить объекты с битыми координатами: SELECT * FROM ... WHERE ST_X(ST_StartPoint(geom)) = 'NaN'::double precision."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND EXISTS (\n"
+            "    SELECT 1 FROM ST_DumpPoints({geom}) AS dp\n"
+            "    WHERE ST_X((dp).geom) = 'NaN'::double precision\n"
+            "       OR ST_Y((dp).geom) = 'NaN'::double precision\n"
+            "       OR abs(ST_X((dp).geom)) > 1e308\n"
+            "       OR abs(ST_Y((dp).geom)) > 1e308\n"
+            "  )\n"
+        ),
+    ),
+    QualityCheck(
+        key="unclosed_lines",
+        title="Незамкнутые контуры-линии",
+        summary="Начало и конец линии не совпадают.",
+        description=(
+            "Проверка ищет линии (LINESTRING), у которых начало не совпадает с концом (NOT ST_IsClosed). Обычно так выглядят береговые линии, контуры водоёмов и границ, которые должны быть замкнуты: из-за разрыва полигон нельзя собрать из линии, буфер открывается, а наложение даёт щель. Для обычных дорог и рек это нормально — проверка нужна, когда слой ожидает замкнутые контуры."
+        ),
+        fix=(
+            "Замкнуть линию: UPDATE ... SET geom = ST_ForceClosed(geom) — или соединить концы в редакторе QGIS."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "  AND GeometryType({geom}) = 'LINESTRING'\n"
+            "  AND NOT ST_IsClosed({geom})\n"
+        ),
+    ),
+    QualityCheck(
+        key="coverage_gaps_between",
+        title="Разрывы между соседними полигонами",
+        summary="Щель между границами соседних полигонов, а не дыра внутри одного.",
+        description=(
+            "Проверка объединяет все полигоны слоя (ST_Union), разбирает результат на части (ST_Dump) и смотрит внутренние кольца (ST_DumpRings). Внутреннее кольцо объединения — это щель, окружённая полигонами со всех сторон: не дыра внутри одного объекта (её ловит «Щели в покрытии»), а разрыв между соседями. Порог площади щели задаётся в настройках. Проверка тяжёлая (строит объединение всего слоя), поэтому по умолчанию выключена и не выделяет объекты на карте."
+        ),
+        fix=(
+            "Найти щели на карте и сшить соседей: ST_Snap(a.geom, b.geom, <допуск>) или пересобрать покрытие через ST_Union с последующей правкой."
+        ),
+        sql=(
+            "WITH u AS (\n"
+            "  SELECT ST_Union({geom}) AS g\n"
+            "  FROM {table}\n"
+            "  WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "    AND GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "), parts AS (\n"
+            "  SELECT (ST_Dump(u.g)).geom AS g FROM u\n"
+            ")\n"
+            "SELECT count(*) FROM parts p,\n"
+            "     LATERAL ST_DumpRings(p.g) AS r\n"
+            "WHERE r.path[1] > 0\n"
+            "  AND ST_Area(r.geom) > {gap_area}\n"
+        ),
+        sql_geographic=(
+            "WITH u AS (\n"
+            "  SELECT ST_Union({geom}) AS g\n"
+            "  FROM {table}\n"
+            "  WHERE {geom} IS NOT NULL AND NOT ST_IsEmpty({geom})\n"
+            "    AND GeometryType({geom}) IN ('POLYGON', 'MULTIPOLYGON')\n"
+            "), parts AS (\n"
+            "  SELECT (ST_Dump(u.g)).geom AS g FROM u\n"
+            ")\n"
+            "SELECT count(*) FROM parts p,\n"
+            "     LATERAL ST_DumpRings(p.g) AS r\n"
+            "WHERE r.path[1] > 0\n"
+            "  AND ST_Area(r.geom::geography) > {gap_area_geographic}\n"
+        ),
+        enabled_by_default=False,
+    ),
+    QualityCheck(
+        key="attr_geometry_mismatch",
+        title="Несоответствие атрибута геометрии",
+        summary="Значение атрибута противоречит типу геометрии объекта.",
+        description=(
+            "В окне «Пороги» задаётся карта «колонка | значение | ожидаемый тип геометрии», например type|озеро|POLYGON или kind|дорога|LINESTRING. Проверка ловит объекты, у которых атрибут равен значению, а геометрия другого типа: в поле записано «озеро», а геометрия — точка. Такое расхождение ломает условное оформление слоя, выборки и отчёты по типам объектов и обычно означает ошибку импорта или подменённую геометрию. Можно перечислить несколько типов через запятую (POLYGON, MULTIPOLYGON). Пока карта пуста, проверка не выполняется."
+        ),
+        fix=(
+            "Исправить геометрию или атрибут: найти объекты запросом по условию проверки и заменить геометрию на нужный тип либо поправить значение атрибута."
+        ),
+        sql=(
+            "SELECT count(*) FROM {table}\n"
+            "WHERE {table}.{geom_col} IS NOT NULL\n"
+            "  AND NOT ST_IsEmpty({table}.{geom_col}::geometry)\n"
+            "  AND ({attr_conditions})\n"
+        ),
+        uses_attr_geometry=True,
+    ),
 ]
 
 
@@ -1627,6 +2288,18 @@ class AttributeCheck:
     uses_pairs: bool = False
     # Условие содержит {similarity} — порог сходства триграмм из настроек.
     uses_similarity: bool = False
+    # Циклы и ссылки на себя по парам «ключ|родитель» из настроек.
+    uses_self_refs: bool = False
+    # Висячие внешние ссылки по списку «колонка|схема.таблица.колонка».
+    uses_ref_links: bool = False
+    # Дубли по наборам ключевых колонок из настроек.
+    uses_key_sets: bool = False
+    # Копия одного поля в другое по парам «колонка1|колонка2».
+    uses_copy_pairs: bool = False
+    # Ожидаемый алфавит полей из настроек (колонка|cyrillic/latin).
+    uses_script: bool = False
+    # В условии {max_decimals} — порог знаков после запятой.
+    uses_decimals: bool = False
 
 
 MODE_OR = "or"
@@ -2178,6 +2851,192 @@ ATTRIBUTE_CHECKS: List[AttributeCheck] = [
         kind="all",
         uses_pairs=True,
     ),
+    AttributeCheck(
+        key="attr_self_cycle",
+        title="Циклы и ссылки на себя",
+        summary="Запись ссылается сама на себя или замыкает цикл в иерархии.",
+        description=(
+            "Проверка идёт по парам «ключ | родитель» из окна «Пороги»: например id|parent_id. Для каждой строки строится цепочка родителей, и если она возвращается к самой строке или упирается в уже пройденный элемент, строка попадает в отчёт. Ссылка на себя (parent_id = id) тоже считается. Циклы ломают иерархии и рекурсивные запросы: обход дерева зациклится или упадёт по лимиту. Пока пары не заданы, проверка не выполняется."
+        ),
+        fix=(
+            "Разорвать цикл: у одного из элементов заменить родителя на NULL или на корневой элемент, либо исправить опечатку в идентификаторе: SELECT * FROM ... WHERE id = parent_id."
+        ),
+        kind="all",
+        uses_self_refs=True,
+    ),
+    AttributeCheck(
+        key="attr_ref_links",
+        title="Висячие ссылки",
+        summary="Значение ссылается на отсутствующую запись справочника.",
+        description=(
+            "Проверка берёт внешние ссылки из окна «Пороги» в виде «колонка | схема.таблица.колонка» (например district_id|public.districts.id) и для каждой непустой ссылки ищет запись в справочной таблице. Если её нет, ссылка висячая: соединение по ней теряет строку, отчёт показывает пустое значение, а фильтры и карты по району не находят объект. Пока ссылки не заданы, проверка не выполняется."
+        ),
+        fix=(
+            "Найти и исправить ссылку: посмотреть строки и либо поправить код, либо добавить недостающую запись в справочник. Пример поиска: SELECT * FROM ... WHERE NOT EXISTS (SELECT 1 FROM ref WHERE ref.id = t.col)."
+        ),
+        kind="all",
+        uses_ref_links=True,
+    ),
+    AttributeCheck(
+        key="attr_key_duplicates",
+        title="Дубли по ключевым колонкам",
+        summary="Несколько записей имеют одинаковый ключ, но разные поля.",
+        description=(
+            "Наборы ключевых колонок задаются в окне «Пороги»: одна строка — одна группа через запятую, например code или code, region. Проверка группирует строки по ключу и считает группы, где записей больше одной и сами строки при этом различаются (полные копии строк ловит отдельная проверка). Это признак дубля кода с расхождением в остальных полях: отчёты по такому ключу суммируются дважды, а соединение по коду размножает строки. Пока ключи не заданы, проверка не выполняется."
+        ),
+        fix=(
+            "Найти группы SELECT ключ, count(*) FROM ... GROUP BY ключ HAVING count(*) > 1 и решить, какую запись оставить; затем удалить лишние или свести их в одну."
+        ),
+        kind="all",
+        uses_key_sets=True,
+    ),
+    AttributeCheck(
+        key="attr_copy_pairs",
+        title="Копия одного поля в другое",
+        summary="Два поля совпадают во всех строках — признак копии.",
+        description=(
+            "Пары полей задаются в окне «Пороги» как «колонка1 | колонка2». Если значения равны во всех строках таблицы, проверка считает это копией: скорее всего поле заполнили из другого при импорте или правкой в редакторе, и один из столбцов лишний. Копия не добавляет данных, раздувает таблицу и путает пользователя, какой столбец настоящий."
+        ),
+        fix=(
+            "Понять, какое поле настоящее, и убрать лишнее или заполнить его своими данными: ALTER TABLE ... DROP COLUMN ... ."
+        ),
+        kind="all",
+        uses_copy_pairs=True,
+    ),
+    AttributeCheck(
+        key="attr_zero_values",
+        title="Нули вместо пропусков",
+        summary="В числовом поле стоит ноль там, где могло быть NULL.",
+        description=(
+            "Проверка ищет нули в числовых столбцах. Ноль в площади, населении, номере или количестве часто означает «неизвестно», а подсчёты понимают его как число: сумма и среднее искажаются, а фильтр «заполнено» считает строку заполненной. Обычно ноль приходит из импорта заглушкой вместо пустого значения."
+        ),
+        fix=(
+            "Заменить заглушки на NULL, если это пропуск: UPDATE ... SET поле = NULL WHERE поле = 0."
+        ),
+        kind="numeric",
+        condition="{col} = 0",
+    ),
+    AttributeCheck(
+        key="attr_leading_zeros",
+        title="Потерянные ведущие нули",
+        summary="Код короче самого длинного в столбце на один знак.",
+        description=(
+            "Проверка смотрит на текстовые столбцы, где значения состоят только из цифр: если длина кода равна максимальной длине в столбце минус один, знак потерялся. Так выглядят коды после импорта в числовое поле или из Excel: «77:01:1:123» превратился в «77011123», и код больше не совпадает со справочником."
+        ),
+        fix=(
+            "Дополнить код до нужной длины ведущими нулями: UPDATE ... SET поле = lpad(поле, <длина>, '0') WHERE length(поле) = <длина> - 1."
+        ),
+        kind="text",
+        mode=MODE_PER_COLUMN,
+        condition=(
+            "SELECT count(*) FROM {table}\nWHERE {col} ~ '^[0-9]+$'\n  AND length({col}) = (\n    SELECT max(length({col})) FROM {table} WHERE {col} ~ '^[0-9]+$'\n  ) - 1"
+        ),
+    ),
+    AttributeCheck(
+        key="attr_extra_decimals",
+        title="Лишние знаки после запятой",
+        summary="В числовом поле больше знаков после запятой, чем допускает порог.",
+        description=(
+            "Проверка сравнивает числовое значение с его округлением до порога из настроек — по умолчанию 2 знака. Площадь с двенадцатью знаками после запятой — это не точность, а след случайной операции деления или преобразования координат: числа хуже читаются, не совпадают при сравнении и раздувают выгрузки."
+        ),
+        fix=(
+            "Округлить значения до нужного числа знаков: UPDATE ... SET поле = round(CAST(поле AS numeric), 2)."
+        ),
+        kind="numeric",
+        uses_decimals=True,
+        condition="{col} IS NOT NULL AND CAST({col} AS numeric) <> round(CAST({col} AS numeric), {max_decimals})",
+    ),
+    AttributeCheck(
+        key="attr_midnight_time",
+        title="Время 00:00:00",
+        summary="У поля дата-время время равно полуночи.",
+        description=(
+            "Проверка ищет значения типа timestamp, у которых время равно 00:00:00. Обычно это не настоящее событие в полночь, а дата, вставленная без времени: часть источников подставляет нули, и фильтры «за день» начинают включать такие строки в чужие сутки, а сортировка по времени ставит их первыми. Поля чистого типа date не проверяются — у них времени нет."
+        ),
+        fix=(
+            "Если время не нужно — заменить на дату или заполнить настоящее время: UPDATE ... SET поле = поле::date WHERE CAST(поле AS timestamp)::time = time '00:00:00'."
+        ),
+        kind="date",
+        condition="{col} IS NOT NULL AND pg_typeof({col})::text LIKE 'timestamp%' AND CAST({col} AS timestamp)::time = time '00:00:00'",
+    ),
+    AttributeCheck(
+        key="attr_translit",
+        title="Транслит в коде",
+        summary="Значение записано чужим алфавитом — латиницей вместо кириллицы или наоборот.",
+        description=(
+            "Ожидаемый алфавит поля задаётся в окне «Пороги» как «колонка | cyrillic» или «колонка | latin». Проверка ищет значения, где буквы одного алфавита без второго: латиница («MOSKVA») в поле, ожидающем кириллицу, или кириллица в поле, ожидающем латиницу. Транслит выглядит как правильное название, но не совпадает по коду со справочником и даёт лишние категории. Смесь обоих алфавитов ловит отдельная проверка «Кириллица вперемешку с латиницей». Пока алфавиты не заданы, проверка не выполняется."
+        ),
+        fix=(
+            "Заменить транслит на правильное написание, например вручную или перезаливкой из справочника."
+        ),
+        kind="all",
+        uses_script=True,
+    ),
+    AttributeCheck(
+        key="attr_mojibake",
+        title="Битая кодировка (кракозябры)",
+        summary="В тексте встречаются признаки неверной перекодировки.",
+        description=(
+            "Проверка ищет характерные следы двойного перекодирования: "
+            "«РњРѕСЃРєРІР°» вместо «Москва», «ÐœÐ¾ÑÐºÐ²Ð°» после "
+            "UTF-8 → Windows-1251 и «???» вместо букв. Такие значения "
+            "появляются при импорте CSV/DBF без указания кодировки или после "
+            "конвертации базы. Они не находятся поиском по настоящему слову, "
+            "ломают соединения со справочниками и фильтры, а на карте подписи "
+            "выглядят нечитаемыми."
+        ),
+        fix=(
+            "Перекодировать значения обратно или перезалить поле из исходного "
+            "файла с правильной кодировкой: iconv -f cp1251 -t utf8 или "
+            "convert_from(convert_to(поле, 'UTF8'), 'WIN1251')."
+        ),
+        kind="text",
+        condition="{col} ~ '(Р[°µ]|Ð|â€|\\?\\?\\?)'",
+    ),
+    AttributeCheck(
+        key="attr_placeholder_dates",
+        title="Даты-заглушки",
+        summary="Дата равна 1970-01-01, 2000-01-01 или 0001-01-01.",
+        description=(
+            "Проверка ищет даты-заглушки: 1970-01-01 — начало эпохи Unix, "
+            "2000-01-01 и 0001-01-01 — нулевые значения из Delphi/Excel и "
+            "Oracle/SQL-систем. Это не настоящие даты, а пустые поля, "
+            "записанные числом: фильтры «за период» включают их в отчёты, "
+            "сортировка ставит их первыми или последними, а расчёт сроков "
+            "даёт неверные результаты."
+        ),
+        fix=(
+            "Заменить заглушки на NULL или настоящую дату: UPDATE ... SET "
+            "поле = NULL WHERE поле::date IN (DATE '1970-01-01', "
+            "DATE '2000-01-01', DATE '0001-01-01')."
+        ),
+        kind="date",
+        condition=(
+            "{col} IS NOT NULL AND {col}::date IN (DATE '1970-01-01', "
+            "DATE '2000-01-01', DATE '0001-01-01')"
+        ),
+    ),
+    AttributeCheck(
+        key="attr_decimal_comma",
+        title="Десятичная запятая в числовом тексте",
+        summary="Число записано с запятой как дробным разделителем.",
+        description=(
+            "Проверка ищет текстовые значения, где число записано с "
+            "десятичной запятой: «12,5» вместо «12.5». Проверка «Числа, "
+            "записанные как текст» находит такое значение целиком, но не "
+            "отличает формат: часть систем понимает запятую как разделитель, "
+            "часть — нет, из-за чего сортировка и сравнение строк работают "
+            "неверно, а SUM/CAST в SQL падают или теряют дробную часть."
+        ),
+        fix=(
+            "Привести числа к точке и числовому типу: UPDATE ... SET поле = "
+            "replace(поле, ',', '.') WHERE поле ~ '^[+-]?[0-9]+,[0-9]+$', "
+            "затем ALTER COLUMN ... TYPE numeric USING ..."
+        ),
+        kind="text",
+        condition="{col} ~ '^[+-]?[0-9]+,[0-9]+$'",
+    ),
+
 ]
 
 
@@ -2423,6 +3282,111 @@ POSTGRES_CHECKS: List[QualityCheck] = [
             "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_stat_activity a \n  JOIN pg_catalog.pg_locks l ON l.pid = a.pid \n  JOIN pg_catalog.pg_class c ON c.oid = l.relation \n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} \n    AND a.pid <> pg_backend_pid() \n    AND a.xact_start IS NOT NULL \n    AND now() - a.xact_start > make_interval(mins => {long_tx_minutes})\n) THEN 1 ELSE 0 END"
         ),
     ),
+    QualityCheck(
+        key="pg_disabled_triggers",
+        title="Отключённые триггеры",
+        summary="На таблице есть отключённый триггер (tgenabled = 'D').",
+        description=(
+            "Каталог показывает триггер пользователя с tgenabled = 'D': его отключили через ALTER TABLE ... DISABLE TRIGGER и забыли включить. Отключённый триггер не проверяет данные и не обновляет производные таблицы и журналы: ограничения и аудит молча перестают работать. Служебные триггеры ограничений (tgisinternal) не учитываются."
+        ),
+        fix=(
+            "Включить триггер: ALTER TABLE <схема>.<таблица> ENABLE TRIGGER <триггер>; проверить список: SELECT tgname, tgenabled FROM pg_trigger WHERE tgrelid = '<схема>.<таблица>'::regclass."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_trigger tr\n  JOIN pg_catalog.pg_class c ON c.oid = tr.tgrelid\n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit}\n    AND NOT tr.tgisinternal AND tr.tgenabled = 'D'\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_fk_without_index",
+        title="Внешний ключ без индекса",
+        summary="У внешнего ключа нет индекса по его колонкам.",
+        description=(
+            "Проверка ищет внешний ключ (pg_constraint.contype = 'f'), под которым нет валидного индекса, начинающегося с тех же колонок. При удалении или обновлении родительской записи PostgreSQL ищет ссылки полным проходом по дочерней таблице: на больших таблицах это блокирует запись и превращает одну операцию в минуты. Индекс не обязан быть единственным и может иметь дополнительные колонки, если ключевые идут первыми."
+        ),
+        fix=(
+            "Построить индекс по колонкам внешнего ключа: CREATE INDEX CONCURRENTLY <имя> ON <схема>.<таблица> (<колонки>)."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_constraint con\n  JOIN pg_catalog.pg_class c ON c.oid = con.conrelid\n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n  WHERE con.contype = 'f' AND n.nspname = {schema_lit} AND c.relname = {name_lit}\n    AND NOT EXISTS (\n      SELECT 1 FROM pg_catalog.pg_index i\n      WHERE i.indrelid = c.oid AND i.indisvalid\n        AND (SELECT array_agg(k ORDER BY ord)\n             FROM unnest(i.indkey::smallint[]) WITH ORDINALITY AS u(k, ord)\n             WHERE ord <= array_length(con.conkey, 1)) = con.conkey\n    )\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_not_valid_constraints",
+        title="Недовалидированные ограничения",
+        summary="Ограничение создано с NOT VALID и не проверено.",
+        description=(
+            "Ограничение CHECK или внешний ключ добавлено с NOT VALID: PostgreSQL применяет его только к новым строкам, а старые данные не проверял. Такое ограничение может выглядеть включённым, но в таблице остаются записи, которые его нарушают; дамп и перенос в другую базу могут упасть при проверке. Проверка ищет записи pg_constraint с convalidated = false."
+        ),
+        fix=(
+            "Проверить данные и провалидировать ограничение: ALTER TABLE <схема>.<таблица> VALIDATE CONSTRAINT <имя>; перед этим исправить нарушения."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_constraint con\n  JOIN pg_catalog.pg_class c ON c.oid = con.conrelid\n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n  WHERE NOT con.convalidated\n    AND n.nspname = {schema_lit} AND c.relname = {name_lit}\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_many_partitions",
+        title="Много партиций",
+        summary="Число партиций таблицы больше порога из настроек.",
+        description=(
+            "Проверка считает дочерние таблицы в pg_inherits для родителя. Если партиций больше порога из настроек — по умолчанию 100, — планировщик дольше строит план запроса, а VACUUM и autovacuum обходят каждую партицию: на сотнях мелких партиций служебные операции и выборки заметно тормозят. Обычно это партиционирование по слишком мелкому шагу (по дням или часам)."
+        ),
+        fix=(
+            "Укрупнить шаг партиционирования или объединить партиции: DETACH PARTITION и собрать в более крупные; проверьте количество: SELECT count(*) FROM pg_inherits WHERE inhparent = '<схема>.<таблица>'::regclass."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN (\n  SELECT count(*) FROM pg_catalog.pg_inherits inh\n  JOIN pg_catalog.pg_class p ON p.oid = inh.inhparent\n  JOIN pg_catalog.pg_namespace n ON n.oid = p.relnamespace\n  WHERE n.nspname = {schema_lit} AND p.relname = {name_lit}\n) > {max_partitions} THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_wide_table",
+        title="Широкие таблицы",
+        summary="В таблице больше столбцов, чем допускает порог.",
+        description=(
+            "Проверка считает действующие столбцы таблицы в pg_attribute. Если их больше порога из настроек — по умолчанию 100, — строка может не поместиться на страницу: PostgreSQL выносит часть значений в TOAST, а любое чтение строки тянет лишние поля и замедляет выборки. Обычно так выглядят таблицы, куда сложили атрибуты из разных источников без нормализации."
+        ),
+        fix=(
+            "Вынести редкие или тематические столбцы в отдельную таблицу (1:1 по ключу) или в JSONB; удалить неиспользуемые столбцы: ALTER TABLE ... DROP COLUMN ... ."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN (\n  SELECT count(*) FROM pg_catalog.pg_attribute a\n  JOIN pg_catalog.pg_class c ON c.oid = a.attrelid\n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit}\n    AND a.attnum > 0 AND NOT a.attisdropped\n) > {max_columns} THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_public_access",
+        title="Доступ PUBLIC",
+        summary="Таблица открыта для чтения или записи роли PUBLIC.",
+        description=(
+            "Каталог показывает, что таблица выдана роли PUBLIC на SELECT или INSERT. Роль PUBLIC есть у любого пользователя базы, поэтому такая таблица доступна всем: читать или менять её может любое подключение. Обычно это следствие GRANT ... TO PUBLIC при настройке или переносе прав с другой базы; проверка выполняется по каталогу и данные не читает."
+        ),
+        fix=(
+            "Отозвать права у PUBLIC и выдать их конкретной роли: REVOKE ALL ON <схема>.<таблица> FROM PUBLIC; GRANT SELECT ON <схема>.<таблица> TO <роль>."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_class c\n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit}\n    AND (pg_catalog.has_table_privilege('public', c.oid, 'INSERT')\n      OR pg_catalog.has_table_privilege('public', c.oid, 'SELECT'))\n) THEN 1 ELSE 0 END"
+        ),
+    ),
+    QualityCheck(
+        key="pg_toast_larger",
+        title="TOAST больше данных",
+        summary="TOAST-таблица больше основной таблицы.",
+        description=(
+            "Проверка сравнивает размер TOAST-таблицы (reltoastrelid) с размером самой таблицы. Если TOAST больше — почти всё содержимое строки вынесено из основной таблицы: это большие тексты, JSON или геометрии, которые читаются целиком даже тогда, когда нужен один столбец. Индексы и фильтры по основной таблице работают, но выборка любой строки читает TOAST."
+        ),
+        fix=(
+            "Проверить большие текстовые или JSON-столбцы и сократить их: перейти на jsonb/сжатую форму, вынести в отдельную таблицу или обрезать; затем VACUUM (FULL) или pg_repack."
+        ),
+        from_catalog=True,
+        catalog_sql=(
+            "SELECT CASE WHEN EXISTS (\n  SELECT 1 FROM pg_catalog.pg_class c\n  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n  WHERE n.nspname = {schema_lit} AND c.relname = {name_lit}\n    AND c.reltoastrelid <> 0\n    AND pg_catalog.pg_relation_size(c.reltoastrelid) > pg_catalog.pg_relation_size(c.oid)\n) THEN 1 ELSE 0 END"
+        ),
+    ),
 ]
 
 
@@ -2488,6 +3452,10 @@ def build_catalog_sql(
             thresholds.get("index_bloat_min_bytes", 1048576)
         ),
         long_tx_minutes=int(thresholds.get("long_tx_minutes", 5)),
+        max_partitions=int(thresholds.get("max_partitions", 100)),
+        max_columns=int(thresholds.get("max_columns", 100)),
+        gap_area=float(thresholds.get("gap_area", 1)),
+        gap_area_geographic=float(thresholds.get("gap_area_geographic", 100)),
     )
 
 
@@ -2512,13 +3480,46 @@ def build_sql(
         template = check.sql_geographic
     if not template:
         return None
-    geom = quote_ident(table.geom_column or "geom") + "::geometry"
+    ref_table = ""
+    ref_column = ""
+    if check.uses_territory:
+        territory = load_territory()
+        if territory is None:
+            return None
+        ref_schema, ref_name, ref_col = territory
+        ref_table = quote_ident(ref_schema) + "." + quote_ident(ref_name)
+        ref_column = quote_ident(ref_col)
+    geom_col = quote_ident(table.geom_column or "geom")
+    attr_conditions = ""
+    if check.uses_attr_geometry:
+        mapping = load_geometry_attr_map()
+        if not mapping:
+            return None
+        conditions = []
+        name_var = quote_ident(table.name)
+        for column, value, types in mapping:
+            type_literals = ", ".join(_sql_literal(kind) for kind in types)
+            conditions.append(
+                "(to_jsonb({name}) ->> {col} = {val} "
+                "AND GeometryType({table}.{geom_col}::geometry) "
+                "NOT IN ({types}))".format(
+                    name=name_var,
+                    table=table.qualified,
+                    col=_sql_literal(column),
+                    val=_sql_literal(value),
+                    geom_col=geom_col,
+                    types=type_literals,
+                )
+            )
+        attr_conditions = " OR ".join(conditions)
+    geom = geom_col + "::geometry"
     if thresholds is None:
         thresholds = load_thresholds()
     return template.format(
         table=table.qualified,
         geom=geom,
-        geom_col=quote_ident(table.geom_column or "geom"),
+        geom_col=geom_col,
+        attr_conditions=attr_conditions,
         type=geometry_type,
         srid=int(table.srid or 0),
         max_points=int(thresholds.get("max_points", 10000)),
@@ -2542,6 +3543,22 @@ def build_sql(
         ),
         outlier_sigma=float(thresholds.get("outlier_sigma", 3)),
         max_holes=int(thresholds.get("max_holes", 10)),
+        gap_area=float(thresholds.get("gap_area", 1)),
+        gap_area_geographic=float(thresholds.get("gap_area_geographic", 100)),
+        min_segment=float(thresholds.get("min_segment", 1)),
+        min_segment_geographic=float(
+            thresholds.get("min_segment_geographic", 1)
+        ),
+        min_angle=float(thresholds.get("min_angle", 1)),
+        max_density_line=float(thresholds.get("max_density_line", 10)),
+        max_density_area=float(thresholds.get("max_density_area", 10)),
+        hole_share=float(thresholds.get("hole_share", 50)),
+        z_min=float(thresholds.get("z_min", -500)),
+        z_max=float(thresholds.get("z_max", 9000)),
+        node_gap=float(thresholds.get("node_gap", 1)),
+        node_gap_geographic=float(thresholds.get("node_gap_geographic", 1)),
+        ref_table=ref_table,
+        ref_column=ref_column,
     )
 
 
@@ -2561,6 +3578,10 @@ def build_filter(
 
     if check.key == CHECK_MISSING_INDEX:
         return None
+    if check.key == "coverage_gaps_between":
+        raise RuntimeError(
+            tr("Проверка не выделяет объекты на карте") + ": " + tr(check.title)
+        )
 
     template = check.filter_sql
     if template and check.filter_sql_geographic and table.srid == 4326:
@@ -2571,9 +3592,19 @@ def build_filter(
             return None
         if thresholds is None:
             thresholds = load_thresholds()
+        ref_table = ""
+        ref_column = ""
+        if check.uses_territory:
+            territory = load_territory()
+            if territory is None:
+                return None
+            ref_table = quote_ident(territory[0]) + "." + quote_ident(territory[1])
+            ref_column = quote_ident(territory[2])
         geom = quote_ident(table.geom_column or "geom") + "::geometry"
         return template.format(
             table=table.qualified,
+            ref_table=ref_table,
+            ref_column=ref_column,
             geom=geom,
             geom_col=quote_ident(table.geom_column or "geom"),
             type=(table.geom_type or "").upper(),
@@ -2601,6 +3632,20 @@ def build_filter(
             ),
             outlier_sigma=float(thresholds.get("outlier_sigma", 3)),
             max_holes=int(thresholds.get("max_holes", 10)),
+            min_segment=float(thresholds.get("min_segment", 1)),
+            min_segment_geographic=float(
+                thresholds.get("min_segment_geographic", 1)
+            ),
+            min_angle=float(thresholds.get("min_angle", 1)),
+            max_density_line=float(thresholds.get("max_density_line", 10)),
+            max_density_area=float(thresholds.get("max_density_area", 10)),
+            hole_share=float(thresholds.get("hole_share", 50)),
+            z_min=float(thresholds.get("z_min", -500)),
+            z_max=float(thresholds.get("z_max", 9000)),
+            node_gap=float(thresholds.get("node_gap", 1)),
+            node_gap_geographic=float(
+                thresholds.get("node_gap_geographic", 1)
+            ),
         )
 
     if check.from_catalog:
@@ -2718,6 +3763,39 @@ def fetch_attribute_columns(db, table: SpatialTable) -> List[Tuple[str, str]]:
         kind = column_kind(type_name)
         if kind:
             columns.append((name, kind))
+    return columns
+
+
+# Все столбцы, включая первичный ключ: проверки по настройкам (циклы,
+# внешние ссылки, копии полей) часто ссылаются на id, который в
+# атрибутивные столбцы выше сознательно не попадает.
+ALL_COLUMN_SQL = (
+    "SELECT a.attname, t.typname "
+    "FROM pg_catalog.pg_attribute a "
+    "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_catalog.pg_type t ON t.oid = a.atttypid "
+    "WHERE n.nspname = ? AND c.relname = ? AND a.attnum > 0 AND NOT a.attisdropped "
+    "ORDER BY a.attnum"
+)
+
+
+def fetch_all_columns(db, table: SpatialTable) -> List[Tuple[str, str]]:
+    """Все неслужебные столбцы таблицы, включая первичный ключ."""
+
+    query = QSqlQuery(db)
+    query.prepare(ALL_COLUMN_SQL)
+    query.addBindValue(table.schema)
+    query.addBindValue(table.name)
+    columns: List[Tuple[str, str]] = []
+    if not query.exec():
+        return columns
+    while query.next():
+        name = str(query.value(0) or "")
+        type_name = str(query.value(1) or "")
+        if not name or type_name.lower() in SPATIAL_TYPES:
+            continue
+        columns.append((name, column_kind(type_name) or "other"))
     return columns
 
 
@@ -2880,6 +3958,12 @@ def build_attribute_sql(
     pairs: Optional[Sequence[Tuple[str, str]]] = None,
     thresholds: Optional[dict] = None,
     similarity_kind: str = "",
+    self_refs: Optional[Sequence[Tuple[str, str]]] = None,
+    ref_links: Optional[Sequence[Tuple[str, str, str, str]]] = None,
+    key_sets: Optional[List[List[str]]] = None,
+    copy_pairs: Optional[Sequence[Tuple[str, str]]] = None,
+    script_columns: Optional[dict] = None,
+    all_columns: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> Optional[str]:
     """Собрать SQL проверки атрибутов; None — проверка не применима."""
 
@@ -2890,6 +3974,147 @@ def build_attribute_sql(
     ]
     if not usable:
         return None
+    known = {name: kind for name, kind in columns}
+    present = dict(known)
+    for name, kind in all_columns or ():
+        present.setdefault(name, kind)
+
+    if check.uses_self_refs:
+        if self_refs is None:
+            self_refs = load_self_refs()
+        queries = []
+        for key, parent in self_refs:
+            if key not in present or parent not in present:
+                continue
+            k = quote_ident(key)
+            p = quote_ident(parent)
+            queries.append(
+                "(WITH RECURSIVE walk(start, cur, path, cyc) AS (\n"  # nosec B608 - только кавыченные идентификаторы и константы
+                "  SELECT {k}, {p}, ARRAY[{k}], ({p} = {k})\n"
+                "  FROM {table}\n"
+                "  WHERE {k} IS NOT NULL AND {p} IS NOT NULL\n"
+                "  UNION ALL\n"
+                "  SELECT w.start, t.{p}, w.path || t.{k},\n"
+                "         (t.{p} = ANY(w.path) OR t.{k} = ANY(w.path))\n"
+                "  FROM walk w JOIN {table} t ON t.{k} = w.cur\n"
+                "  WHERE NOT w.cyc AND cardinality(w.path) < 200\n"
+                ")\n"
+                "SELECT count(*) FROM walk WHERE cyc AND cur = start)".format(
+                    k=k, p=p, table=table.qualified
+                )
+            )
+        if not queries:
+            return None
+        if len(queries) == 1:
+            return queries[0]
+        return "SELECT " + " + ".join(queries)
+
+    if check.uses_ref_links:
+        if ref_links is None:
+            ref_links = load_ref_links()
+        conditions = []
+        for column, schema, ref_table, ref_column in ref_links:
+            if column not in present:
+                continue
+            c = quote_ident(column)
+            ref = quote_ident(schema) + "." + quote_ident(ref_table)
+            rc = quote_ident(ref_column)
+            conditions.append(
+                "(t.{c} IS NOT NULL AND NOT EXISTS (\n"  # nosec B608 - только кавыченные идентификаторы и константы
+                "  SELECT 1 FROM {ref} r WHERE r.{rc} = t.{c}))".format(
+                    c=c, ref=ref, rc=rc
+                )
+            )
+        if not conditions:
+            return None
+        return (
+            "SELECT count(*) FROM {table} t WHERE "  # nosec B608 - только кавыченные идентификаторы и константы
+            + " OR ".join(conditions)
+        ).format(table=table.qualified)
+
+    if check.uses_key_sets:
+        if key_sets is None:
+            key_sets = load_key_sets()
+        queries = []
+        for columns_set in key_sets:
+            if not columns_set or any(col not in present for col in columns_set):
+                continue
+            names = ", ".join(quote_ident(col) for col in columns_set)
+            not_null = " AND ".join(
+                quote_ident(col) + " IS NOT NULL" for col in columns_set
+            )
+            others = [
+                name for name, _kind in columns if name not in columns_set
+            ]
+            having = "count(*) > 1"
+            if others:
+                other_row = ", ".join(quote_ident(c) for c in others)
+                having += " AND count(DISTINCT ROW({})::text) > 1".format(
+                    other_row
+                )
+            queries.append(
+                "(SELECT count(*) FROM (\n"  # nosec B608 - только кавыченные идентификаторы и константы
+                "  SELECT 1 FROM {table} t\n"
+                "  WHERE {not_null}\n"
+                "  GROUP BY {names}\n"
+                "  HAVING {having}\n"
+                ") dup)".format(
+                    table=table.qualified,
+                    not_null=not_null,
+                    names=names,
+                    having=having,
+                )
+            )
+        if not queries:
+            return None
+        if len(queries) == 1:
+            return queries[0]
+        return "SELECT " + " + ".join(queries)
+
+    if check.uses_copy_pairs:
+        if copy_pairs is None:
+            copy_pairs = load_copy_pairs()
+        parts = []
+        for first, second in copy_pairs:
+            if first not in present or second not in present:
+                continue
+            a = quote_ident(first)
+            b = quote_ident(second)
+            parts.append(
+                "SELECT CASE WHEN count(*) > 0 AND count(*) FILTER (WHERE {a} = {b}) = count(*)\n"  # nosec B608 - только кавыченные идентификаторы и константы
+                "  THEN count(*) ELSE 0 END\n"
+                "FROM {table}".format(a=a, b=b, table=table.qualified)
+            )
+        if not parts:
+            return None
+        return (
+            "SELECT COALESCE(sum(c), 0) FROM ("  # nosec B608 - только кавыченные идентификаторы и константы
+            + " UNION ALL ".join(p for p in parts)
+            + ") AS parts(c)"
+        )
+
+    if check.uses_script:
+        if script_columns is None:
+            script_columns = load_script_columns()
+        conditions = []
+        for column, script in script_columns.items():
+            if present.get(column) != "text":
+                continue
+            c = quote_ident(column)
+            if script == "cyrillic":
+                conditions.append(
+                    "({c} ~ '[A-Za-z]' AND {c} !~ '[А-Яа-яЁё]')".format(c=c)
+                )
+            else:
+                conditions.append(
+                    "({c} ~ '[А-Яа-яЁё]' AND {c} !~ '[A-Za-z]')".format(c=c)
+                )
+        if not conditions:
+            return None
+        return (
+            "SELECT count(*) FROM {table} WHERE "  # nosec B608 - только кавыченные идентификаторы и константы
+            + " OR ".join(conditions)
+        ).format(table=table.qualified)
 
     if check.uses_ranges:
         if ranges is None:
@@ -2944,6 +4169,12 @@ def build_attribute_sql(
         percent = int(thresholds.get("similarity_percent", 60))
         similarity_sql = "{:.2f}".format(max(1, min(100, percent)) / 100.0)
 
+    decimals_sql = "2"
+    if check.uses_decimals:
+        if thresholds is None:
+            thresholds = load_thresholds()
+        decimals_sql = str(int(thresholds.get("max_decimals", 2)))
+
     values_sql = ""
     if check.uses_reference:
         if reference is None:
@@ -2976,6 +4207,8 @@ def build_attribute_sql(
             text = text.replace("{pattern}", literal)
         if check.uses_similarity:
             text = text.replace("{similarity}", similarity_sql)
+        if check.uses_decimals:
+            text = text.replace("{max_decimals}", decimals_sql)
         return text.format(
             col=quote_ident(column),
             table=table.qualified,
@@ -3086,9 +4319,26 @@ def run_attribute_check(
     patterns: Optional[dict] = None,
     ranges: Optional[dict] = None,
     pairs: Optional[Sequence[Tuple[str, str]]] = None,
+    self_refs: Optional[Sequence[Tuple[str, str]]] = None,
+    ref_links: Optional[Sequence[Tuple[str, str, str, str]]] = None,
+    key_sets: Optional[List[List[str]]] = None,
+    copy_pairs: Optional[Sequence[Tuple[str, str]]] = None,
+    script_columns: Optional[dict] = None,
+    all_columns: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> Optional[int]:
     """Выполнить проверку атрибутов и вернуть число проблемных объектов."""
 
+    uses_settings = any(
+        (
+            check.uses_self_refs,
+            check.uses_ref_links,
+            check.uses_key_sets,
+            check.uses_copy_pairs,
+            check.uses_script,
+        )
+    )
+    if all_columns is None and uses_settings:
+        all_columns = fetch_all_columns(db, table)
     mode = ""
     if check.uses_similarity:
         mode = similarity_mode(db)
@@ -3096,7 +4346,21 @@ def run_attribute_check(
             # Ни pg_trgm, ни fuzzystrmatch: сравнивать нечем, проверка неприменима.
             return None
     sql = build_attribute_sql(
-        check, table, columns, reference, patterns, ranges, pairs, None, mode
+        check,
+        table,
+        columns,
+        reference,
+        patterns,
+        ranges,
+        pairs,
+        None,
+        mode,
+        self_refs,
+        ref_links,
+        key_sets,
+        copy_pairs,
+        script_columns,
+        all_columns,
     )
     if sql is None:
         return None
@@ -3151,6 +4415,12 @@ class AttributeTask(QThread):
             patterns = load_field_patterns()
             ranges = load_field_ranges()
             pairs = load_date_pairs()
+            self_refs = load_self_refs()
+            ref_links = load_ref_links()
+            key_sets = load_key_sets()
+            copy_pairs = load_copy_pairs()
+            script_columns = load_script_columns()
+            all_columns_cache = {}
             for check in self._checks:
                 if self._cancel_requested:
                     self.finished_all.emit(True, "")
@@ -3165,9 +4435,26 @@ class AttributeTask(QThread):
                     details: List[Tuple[str, str, str, object]] = []
                     try:
                         columns = fetch_attribute_columns(db, table)
+                        cache_key = row_key(table)
+                        all_columns = all_columns_cache.get(cache_key)
+                        if all_columns is None:
+                            all_columns = fetch_all_columns(db, table)
+                            all_columns_cache[cache_key] = all_columns
                         count = run_attribute_check(
-                            db, table, check, columns, reference, patterns,
-                            ranges, pairs
+                            db,
+                            table,
+                            check,
+                            columns,
+                            reference,
+                            patterns,
+                            ranges,
+                            pairs,
+                            self_refs,
+                            ref_links,
+                            key_sets,
+                            copy_pairs,
+                            script_columns,
+                            all_columns,
                         )
                         if check.mode == MODE_DUPLICATES and count:
                             details = duplicate_details(db, table, columns)

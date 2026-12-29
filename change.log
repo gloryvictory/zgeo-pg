@@ -3,6 +3,144 @@
 All notable changes to the ZGeo-PG QGIS plugin are documented in this file.
 Entries are written in English, newest first, and match the version in `metadata.txt`.
 
+## [0.64.0] - 2026-12-22
+
+### Added
+
+- Spatial check "Reversed duplicate lines": lines matching as point sets
+  (`ST_Equals`) but stored in the opposite vertex order
+  (`NOT ST_OrderingEquals`); off by default.
+- Spatial check "Features crossing the territory": features not fully covered
+  by the reference territory from the settings (`NOT ST_CoveredBy` against the
+  union of the reference layer).
+- Spatial check "Coordinates NaN / Infinity": vertices with NaN or infinite X/Y
+  (`ST_X = 'NaN'::double precision` or `abs(...) > 1e308`).
+- Spatial check "Unclosed outline lines": `GeometryType(geom) = 'LINESTRING'
+  AND NOT ST_IsClosed(geom)`.
+- Spatial check "Gaps between neighbouring polygons": interior rings of the
+  layer union (ST_Union + ST_Dump + ST_DumpRings) above the gap area threshold;
+  heavy check, off by default.
+- Spatial check "Attribute does not match the geometry": map from the Thresholds
+  dialog ("column | value | expected type") checked against GeometryType;
+  several types may be listed with commas.
+- Settings: two thresholds "Minimum gap area" (planar and m²) and the attribute
+  geometry map field "Expected geometry by attribute: column | value | type".
+- English translations for the six checks, the new thresholds and the map field.
+
+### Changed
+
+- The spatial quality tab now has 60 checks, 50 of them enabled by default.
+
+## [0.63.0] - 2026-12-22
+
+### Added
+
+- Attribute check "Broken encoding (mojibake)": text values with double
+  encoding traces (`РњРѕСЃРєРІР°`, `ÐœÐ¾ÑÐºÐ²Р°`, `???`): the regex matches
+  `Р[°µ]`, `Ð`, `â€` and three question marks in a row.
+- Attribute check "Placeholder dates": `col::date IN ('1970-01-01',
+  '2000-01-01', '0001-01-01')` for date and timestamp columns.
+- Attribute check "Decimal comma in numeric text":
+  `col ~ '^[+-]?[0-9]+,[0-9]+$'` — "12,5" instead of "12.5".
+- English translations for the three checks.
+
+### Changed
+
+- The attribute quality tab now has 37 checks, 33 of them enabled by default.
+
+## [0.62.0] - 2026-12-22
+
+### Added
+
+- Postgres check "Disabled triggers": user triggers on the table with
+  `pg_trigger.tgenabled = 'D'`.
+- Postgres check "Foreign key without an index": `pg_constraint.contype = 'f'`
+  without a valid index whose leading columns match the key columns.
+- Postgres check "Not validated constraints": `pg_constraint.convalidated =
+  false` (constraints added with `NOT VALID`).
+- Postgres check "Many partitions": the number of partition children in
+  `pg_inherits` above the threshold (100 by default).
+- Postgres check "Wide tables": live columns in `pg_attribute` above the
+  threshold (100 by default).
+- Postgres check "PUBLIC access": `has_table_privilege('public', oid,
+  'SELECT'|'INSERT')` for the table.
+- Postgres check "TOAST bigger than data": `pg_relation_size(reltoastrelid) >
+  pg_relation_size(table)` when the table has a TOAST table.
+- Two thresholds with tooltips in the Thresholds dialog: "Maximum partitions per
+  table" (100) and "Maximum columns per table" (100).
+- English translations for the seven checks and both thresholds; the thresholds
+  hint lists the new checks.
+
+### Changed
+
+- The Postgres tab now has 18 checks, all enabled by default.
+
+## [0.61.0] - 2026-12-22
+
+### Added
+
+- Spatial check "Short segments": neighbouring vertices closer than the
+  configured tolerance (ST_DumpPoints with lead(); geography distance for 4326).
+- Spatial check "Sharp angles and spikes": an angle between neighbouring
+  segments below the threshold in degrees (ST_Angle, threshold "Minimum angle").
+- Spatial check "Vertex density": ST_NPoints divided by the length for lines or
+  by the area for polygons above the threshold; for 4326 geography length and
+  area are used.
+- Spatial check "Holes bigger than half the feature": the area of an interior
+  ring (ST_DumpRings) above the configured share of the polygon area.
+- Spatial check "Z out of range": features with Z (ST_Zmflag 2 or 3) whose
+  ST_ZMin / ST_ZMax fall outside the configured range.
+- Spatial check "Features outside the reference territory": features that do
+  not intersect the reference boundary set in the Thresholds dialog as
+  schema.table.column; the check is skipped while the territory is not set.
+- Spatial check "Lines without a shared node within the tolerance": a line end
+  within the tolerance of another line without intersecting it; heavy check,
+  off by default, with map-selection filter.
+- Ten new thresholds with tooltips: minimum segment (planar and metres),
+  minimum angle, line and area vertex density, hole share, Z minimum and
+  maximum, node gap (planar and metres); reference territory field in the
+  Thresholds dialog.
+- English translations for the seven checks, the new thresholds and dialog
+  fields; the thresholds hint lists the new checks.
+
+### Changed
+
+- The spatial quality tab now has 54 checks, 46 of them enabled by default.
+
+## [0.60.0] - 2026-12-22
+
+### Added
+
+- Attribute check "Cycles and self-references" (key|parent pairs): walks the
+  parent chain with a recursive query and flags rows that return to themselves
+  or hit an already visited element; a self-reference counts too.
+- Attribute check "Dangling references" (column|schema.table.column): non-empty
+  values that have no matching record in the reference table.
+- Attribute check "Duplicates by key columns": groups rows by configured key
+  column sets and counts groups with more than one row and differing fields.
+- Attribute check "Copy of one field into another" (field1|field2): fires when
+  both columns match in every row of the table.
+- Attribute check "Zeros instead of gaps": numeric columns holding zero.
+- Attribute check "Lost leading zeros": digit-only codes whose length is one
+  less than the maximum length in the column.
+- Attribute check "Extra decimal places": values whose rounding to the
+  configured number of places changes them.
+- Attribute check "Time 00:00:00": timestamp values at midnight; pure date
+  columns are skipped.
+- Attribute check "Transliteration in a code" (column|cyrillic or column|latin):
+  Latin-only values in fields expecting Cyrillic and the other way round.
+- Five settings lists in the Thresholds dialog with tooltips: self-references,
+  external references, key columns, field copy pairs and field alphabets, plus
+  the "Maximum decimal places" threshold (2).
+- `fetch_all_columns()`: checks driven by settings see the primary key column
+  too, so `id|parent_id` works.
+- English translations for the nine checks, the new dialog fields and the
+  updated thresholds hint.
+
+### Changed
+
+- The attribute quality tab now has 34 checks, 30 of them enabled by default.
+
 ## [0.59.1] - 2026-12-22
 
 ### Fixed
